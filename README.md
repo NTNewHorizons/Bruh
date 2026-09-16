@@ -22,10 +22,9 @@
    - [6.1 Random Messages](#61-random-messages)
    - [6.2 Mention Responses](#62-mention-responses)
    - [6.3 Message Suggestions](#63-message-suggestions)
-   - [6.4 Rape Command](#64-rape-command)
-   - [6.5 Auto-Thread Channel](#65-auto-thread-channel)
-   - [6.6 Chicken Out Detection](#66-chicken-out-detection)
-   - [6.7 !hbm Command](#67-hbm-command)
+   - [6.4 Auto-Thread Channel](#64-auto-thread-channel)
+   - [6.5 Chicken Out Detection](#65-chicken-out-detection)
+   - [6.6 !hbm Command](#66-hbm-command)
 7. [Commands Reference](#7-commands-reference)
 8. [Folder Structure](#8-folder-structure)
 9. [Troubleshooting](#9-troubleshooting)
@@ -43,7 +42,6 @@ Its core purpose is to add personality to a Discord server: it fires off random 
 | Random Messages | Randomly replies to any message based on a configured probability | `ENABLE_RANDOM_MESSAGES` |
 | Mention Responses | Replies whenever the bot is @mentioned | `ENABLE_MENTION_RESPONSES` |
 | Message Suggestions | Members can suggest new messages; a moderator approves/rejects them | `ENABLE_SUGGESTIONS` |
-| Rape Command | Context-menu command that posts a message to a designated channel | `ENABLE_RAPE_COMMAND` |
 | Auto-Thread | Auto-creates a thread and adds reactions to posts in a channel | `ENABLE_AUTO_THREAD` |
 | Chicken Out | Detects members who leave shortly after joining and posts a gif | `ENABLE_CHICKEN_OUT` |
 | !hbm | Sends `misc/hbm.png` to the current channel | *(prefix command)* |
@@ -136,7 +134,6 @@ All configuration lives in `config.txt` next to `bot.py`. Lines beginning with `
 | Key | Description |
 |---|---|
 | `SUGGESTION_CHANNEL_ID` | Channel where suggestion embeds are posted for review. |
-| `RAPE_CHANNEL_ID` | Channel where the Rape command posts its message. |
 | `AUTO_THREAD_CHANNEL_ID` | Channel where every new message gets an auto-thread. |
 | `CHICKEN_OUT_CHANNEL_ID` | Channel where chicken-out alerts are posted. |
 
@@ -166,7 +163,6 @@ All toggles accept `true` or `false`.
 | `ENABLE_AUTO_THREAD` | `false` |
 | `ENABLE_CHICKEN_OUT` | `true` |
 | `ENABLE_SUGGESTIONS` | `true` |
-| `ENABLE_RAPE_COMMAND` | `false` |
 
 ---
 
@@ -234,19 +230,7 @@ Both methods post an embed to `SUGGESTION_CHANNEL_ID` and ping `SUGGESTION_PING_
 
 ---
 
-### 6.4 Rape Command
-
-When `ENABLE_RAPE_COMMAND=true`, a context-menu command called **Rape member** appears when right-clicking a server member (Apps → Rape member). It posts a message to `RAPE_CHANNEL_ID` in the form:
-
-```
-@invoker raped @target
-```
-
-> **⚠️ Caution:** This command is disabled by default. Enable it only if it fits your community's culture and guidelines.
-
----
-
-### 6.5 Auto-Thread Channel
+### 6.4 Auto-Thread Channel
 
 When `ENABLE_AUTO_THREAD=true`, every message posted in `AUTO_THREAD_CHANNEL_ID` automatically:
 
@@ -258,7 +242,7 @@ When `ENABLE_AUTO_THREAD=true`, every message posted in `AUTO_THREAD_CHANNEL_ID`
 
 ---
 
-### 6.6 Chicken Out Detection
+### 6.5 Chicken Out Detection
 
 When `ENABLE_CHICKEN_OUT=true`, the bot records a timestamp when each member joins. If that member leaves within `CHICKEN_OUT_TIMEOUT` seconds, the bot posts to `CHICKEN_OUT_CHANNEL_ID`:
 
@@ -271,7 +255,7 @@ When `ENABLE_CHICKEN_OUT=true`, the bot records a timestamp when each member joi
 
 ---
 
-### 6.7 /hbm Command
+### 6.6 /hbm Command
 
 A simple prefix command. When a user types `/hbm`, the bot sends `misc/hbm.png` to the current channel.
 
@@ -293,7 +277,6 @@ The `misc/` folder must be in the same directory as `bot.py`. If the file is mis
 | Command | Applies to | Description |
 |---|---|---|
 | Suggest message | Messages | Forwards the message text to the suggestion channel. |
-| Rape member | Members | Posts a rape message to `RAPE_CHANNEL_ID`. Disabled by default. |
 
 ### Prefix Commands
 
