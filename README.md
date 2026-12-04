@@ -6,7 +6,7 @@
 |---|---|
 | **Language** | Python 3.10+ |
 | **Library** | discord.py 2.x |
-| **Config** | `config.txt` |
+| **Config** | `config.txt` (settings) + `.env` (secrets) |
 | **Prefix** | `!` (configurable) |
 
 ---
@@ -33,7 +33,7 @@
 
 ## 1. Overview
 
-Bruh Bot is a single-file Discord bot written in Python using `discord.py` 2.x. It is designed to be lightweight and easy to self-host - everything is configured via a single plain-text file (`config.txt`) with no database required.
+Bruh Bot is a Discord bot written in Python using `discord.py` 2.x (`bot.py` plus a small `bruh/` package). It is designed to be lightweight and easy to self-host - settings live in a plain-text file (`config.txt`), secrets such as the bot token live in `.env`, and no database is required.
 
 Its core purpose is to add personality to a Discord server: it fires off random text responses, reacts to mentions, auto-threads posts in designated channels, and includes a small community feature set.
 
@@ -45,13 +45,14 @@ Its core purpose is to add personality to a Discord server: it fires off random 
 | Auto-Thread | Auto-creates a thread and adds reactions to posts in a channel | `ENABLE_AUTO_THREAD` |
 | Chicken Out | Detects members who leave shortly after joining and posts a gif | `ENABLE_CHICKEN_OUT` |
 | !hbm | Sends `misc/hbm.png` to the current channel | *(prefix command)* |
+| Make it a Quote | Right-click a message → Apps → turns it into a quote image with the author's avatar | *(always on)* |
 
 ---
 
 ## 2. Requirements
 
 - **Python 3.10 or later** - required for the `X | Y` type union syntax used throughout the code.
-- **discord.py 2.x** - the async Discord library.
+- **discord.py 2.4 or later** - the async Discord library (`pip install -r requirements.txt`).
 - **A Discord Bot Token** - from the [Discord Developer Portal](https://discord.com/developers/applications).
 - The bot needs the **MESSAGE CONTENT** and **SERVER MEMBERS** Privileged Gateway Intents enabled in the Developer Portal.
 
@@ -74,7 +75,7 @@ pip install discord.py
 
 ### Generate config
 
-Run the bot once with no `config.txt` present - it will create a template and exit:
+Run the bot once with no `config.txt` / `.env` present - it will copy `config.example.txt` and `.env.example` and exit:
 
 ```bash
 python bot.py
@@ -82,15 +83,22 @@ python bot.py
 
 Output:
 ```
-❌ 'config.txt' not found. Creating template...
-✅ Template created. Fill in your values and restart.
+❌ config.txt and .env not found. Created from the templates.
+✅ Fill in your values (bot token goes in .env) and restart.
 ```
 
-### Edit config.txt
+### Edit .env and config.txt
 
-Open `config.txt` and fill in at minimum:
+Put your secrets in `.env` (it is git-ignored, so the token never ends up in the repo):
 
 - `TOKEN` - your bot token.
+- `LLM_API_KEY` - only if your LLM provider needs one.
+
+Real environment variables with the same names override `.env`, which is handy for Docker or systemd.
+**Upgrading from an older Bruh?** If your `config.txt` still contains `TOKEN` / `LLM_API_KEY`, the bot moves them into `.env` automatically on startup (creating `.env` if needed) and comments the old lines out. If `.env` already holds a *different* value, `.env` wins and the bot leaves `config.txt` alone and tells you to clean it up.
+
+Then open `config.txt` and fill in at minimum:
+
 - `AUTHORIZED_USER_ID` - your Discord user ID (right-click your name → Copy User ID with Developer Mode on).
 - Any channel/role IDs for the features you want to enable.
 
@@ -113,13 +121,13 @@ Successful start output:
 
 ## 4. Configuration Reference
 
-All configuration lives in `config.txt` next to `bot.py`. Lines beginning with `#` are ignored. Values do **not** need to be quoted.
+All settings live in `config.txt` next to `bot.py` (secrets go in `.env`, see above). Lines beginning with `#` are ignored. Values do **not** need to be quoted.
 
 ### Core
 
 | Key | Description |
 |---|---|
-| `TOKEN` | Your Discord bot token **(required)**. |
+| `TOKEN` | Your Discord bot token **(required, set in `.env`)**. |
 | `COMMAND_PREFIX` | Prefix for text commands. Default: `/` |
 
 ### Message Files
@@ -277,6 +285,7 @@ The `misc/` folder must be in the same directory as `bot.py`. If the file is mis
 | Command | Applies to | Description |
 |---|---|---|
 | Suggest message | Messages | Forwards the message text to the suggestion channel. |
+| Make it a Quote | Messages | Posts a quote card (grayscale avatar, message text, author name) with a link to the original. The quoted person, the person who made it, or anyone with Manage Messages can remove it with the **Remove my Quote** button. |
 
 ### Prefix Commands
 
@@ -289,8 +298,17 @@ The `misc/` folder must be in the same directory as `bot.py`. If the file is mis
 ## 8. Folder Structure
 
 ```
-bot.py                  ← main bot file (single file)
-config.txt              ← configuration (auto-generated on first run)
+bot.py                  ← entry point: events and commands
+bruh/                   ← building blocks used by bot.py
+├── config.py           ← config.txt / .env loading, defaults, logging
+├── storage.py          ← message lists and birthdays
+├── llm.py              ← LLM providers, chat history, vision
+├── voice.py            ← voice channel joining and sounds
+└── images.py           ← demotivator and quote images
+config.example.txt      ← documented config template
+config.txt              ← configuration (copied from the template on first run)
+.env.example            ← secrets template
+.env                    ← secrets: TOKEN, LLM_API_KEY (git-ignored)
 default_msgs.txt        ← default random response messages
 mention_msgs.txt        ← mention response messages
 misc/
@@ -303,7 +321,7 @@ misc/
 
 | Problem | Solution |
 |---|---|
-| Login failed / Invalid TOKEN | Double-check `TOKEN` in `config.txt`. Regenerate it in the Developer Portal if needed. |
+| Login failed / Invalid TOKEN | Double-check `TOKEN` in `.env`. Regenerate it in the Developer Portal if needed. |
 | Slash commands not showing up | They can take up to an hour to propagate globally. Re-invite the bot or wait. |
 | Suggestions not posting | Ensure `SUGGESTION_CHANNEL_ID` and `SUGGESTION_PING_ROLE_ID` are set and the bot has Send Messages permission there. |
 | Auto-thread silently failing | The bot needs **Manage Threads** + **Add Reactions** in `AUTO_THREAD_CHANNEL_ID`. Check channel permission overrides. |
