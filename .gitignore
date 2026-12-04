@@ -8,3 +8,4 @@ birthday_data.json
 .idea/
 .env
 crowdin_links.json
+logs/
