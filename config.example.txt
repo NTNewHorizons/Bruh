@@ -293,3 +293,52 @@ VOICE_SPONTANEOUS_MIN_STAY=60
 
 # Maximum seconds the bot stays in the channel after a spontaneous join
 VOICE_SPONTANEOUS_MAX_STAY=300
+
+
+
+# --- Crowdin Translator Roles ---
+# Members link their Crowdin account with /crowdin link: the bot gives them a one-time code,
+# they post it as a reply in a Discussion on your Crowdin project, and the bot checks who posted it.
+# Their translated words are then checked periodically and roles are given at the thresholds below.
+# CROWDIN_TOKEN goes in .env (see .env.example).
+ENABLE_CROWDIN=false
+
+# API base URL. crowdin.com: https://api.crowdin.com/api/v2
+# Crowdin Enterprise: https://<organization>.api.crowdin.com/api/v2
+CROWDIN_API_URL=https://api.crowdin.com/api/v2
+
+# Numeric project ID (Crowdin project -> Tools -> API, or the project's Details page)
+CROWDIN_PROJECT_ID=
+
+# Full link to the Discussion where members post their verification codes.
+# Create a discussion (e.g. "Discord verification") in the project's Discussions tab and paste its URL.
+# Example: https://crowdin.com/project/my-project/discussions/12
+CROWDIN_DISCUSSION_URL=
+
+# Word thresholds and the role each one gives, as words:roleId pairs, comma-separated.
+# Example: 1000:123456789012345678,5000:234567890123456789
+# The bot's own role must be ABOVE these roles and it needs the Manage Roles permission.
+CROWDIN_ROLE_TIERS=
+
+# true  = keep every role earned so far (1000 + 5000 roles at 6000 words)
+# false = keep only the highest role earned
+CROWDIN_STACK_ROLES=true
+
+# How often (minutes) to refresh word counts and roles. Minimum 5.
+CROWDIN_SYNC_INTERVAL_MINUTES=60
+
+# How long (minutes) a verification code stays valid
+CROWDIN_CODE_TTL_MINUTES=30
+
+# Delete the code reply from the discussion after a successful link (keeps the thread clean).
+# Needs Discussions write scope on the token.
+CROWDIN_DELETE_VERIFICATION_REPLIES=true
+
+# Channel to announce newly earned roles in (leave blank for no announcements)
+CROWDIN_ANNOUNCE_CHANNEL_ID=
+
+# Announcement text. Placeholders: {mention}, {name}, {words}, {role}
+CROWDIN_ANNOUNCE_MESSAGE={mention} translated {words} words on Crowdin and earned **{role}**!
+
+# File to store Discord <-> Crowdin links (relative to bot script directory)
+CROWDIN_DATA_FILE=crowdin_links.json

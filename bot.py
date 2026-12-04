@@ -19,6 +19,7 @@ from discord.ext import commands, tasks
 from PIL import Image
 
 from bruh.config import BOT_DIR, GUILD, cfg, channel_label, clip, log
+from bruh.crowdin import ROLE_TIERS, crowdin, crowdin_links, earned_role_ids, next_tier, verify as crowdin_verify
 from bruh.images import build_demotivator, build_quote
 from bruh.llm import (ask_llm, collect_message_images, fetch_channel_context, llm_status_request,
                       resolve_mentions)
@@ -97,6 +98,9 @@ class BruhBot(commands.Bot):
             shitpost_loop.start()
         if cfg["ENABLE_BIRTHDAYS"]:
             birthday_loop.start()
+        if cfg["ENABLE_CROWDIN"]:
+            crowdin_loop.change_interval(minutes=max(5, cfg["CROWDIN_SYNC_INTERVAL_MINUTES"]))
+            crowdin_loop.start()
 
 
 voice_manager: VoiceManager | None = None  # created in setup_hook when ENABLE_VOICE=true
@@ -418,8 +422,20 @@ async def heartbeat_loop():
         print(f"⚠️  Heartbeat ping failed: {e}")
 
 
+@tasks.loop(minutes=60)
+async def crowdin_loop():
+    """Refresh word counts for every linked Crowdin account and update tier roles."""
+    try:
+        updated = await sync_crowdin_roles()
+        print(f"🌐 Crowdin sync: {updated} linked member(s) checked")
+    except Exception as e:
+        print(f"⚠️  Crowdin sync failed: {e}")
+        log("warning", f"[CROWDIN-SYNC] {e}")
+
+
 @shitpost_loop.before_loop
 @heartbeat_loop.before_loop
+@crowdin_loop.before_loop
 async def wait_until_ready():
     await bot.wait_until_ready()
 
@@ -824,6 +840,205 @@ async def voice_disconnect(interaction: discord.Interaction):
         await interaction.response.send_message("ℹ️ Bot is not currently in a voice channel.", ephemeral=True)
 
 
+# --- Crowdin ---------------------------------------------------------
+
+crowdin_sync_lock = asyncio.Lock()
+
+
+def crowdin_guilds() -> list[discord.Guild]:
+    if GUILD:
+        guild = bot.get_guild(GUILD.id)
+        return [guild] if guild else []
+    return list(bot.guilds)
+
+
+async def apply_crowdin_roles(member: discord.Member, words: int, remove_all: bool = False):
+    """Give the tier roles earned with `words` and take away the ones no longer earned."""
+    tier_roles = {role_id for _, role_id in ROLE_TIERS}
+    wanted = set() if remove_all else earned_role_ids(words)
+    have = {role.id for role in member.roles} & tier_roles
+    add = [r for r in map(member.guild.get_role, wanted - have) if r]
+    remove = [r for r in map(member.guild.get_role, have - wanted) if r]
+    try:
+        if add:
+            await member.add_roles(*add, reason=f"Crowdin: {words} words translated")
+        if remove:
+            await member.remove_roles(*remove, reason="Crowdin: tier no longer earned or account unlinked")
+    except discord.Forbidden:
+        print(f"❌ Crowdin: missing permission to manage roles for {member} in {member.guild}. "
+              "The bot's role must be above the tier roles.")
+        return
+    if add or remove:
+        log("info", f"[CROWDIN-ROLES] {member} ({member.id}) | {words} words | "
+                    f"+{[r.name for r in add]} -{[r.name for r in remove]}")
+    if add and not remove_all:
+        await announce_crowdin_roles(member, words, add)
+
+
+async def announce_crowdin_roles(member: discord.Member, words: int, roles: list[discord.Role]):
+    channel = bot.get_channel(cfg["CROWDIN_ANNOUNCE_CHANNEL_ID"]) if cfg["CROWDIN_ANNOUNCE_CHANNEL_ID"] else None
+    if not channel:
+        return
+    for role in roles:
+        text = cfg["CROWDIN_ANNOUNCE_MESSAGE"].format(
+            mention=member.mention, name=member.display_name, words=f"{words:,}", role=role.name)
+        try:
+            await channel.send(text, allowed_mentions=discord.AllowedMentions(users=[member], roles=False))
+        except discord.HTTPException as e:
+            print(f"❌ Crowdin announce failed in {channel_label(channel)}: {e}")
+
+
+async def sync_crowdin_roles(only: list[int] | None = None) -> int:
+    """Fetch word counts for linked accounts (all, or just the Discord ids in `only`) and update roles."""
+    async with crowdin_sync_lock:
+        targets = {int(uid): link for uid, link in crowdin_links.data.items() if only is None or int(uid) in only}
+        if not targets:
+            return 0
+        words = await crowdin.translated_words(sorted({link["crowdin_id"] for link in targets.values()}))
+        for link in targets.values():
+            link["words"] = words.get(link["crowdin_id"], 0)
+        crowdin_links.save()
+
+        for guild in crowdin_guilds():
+            for discord_id, link in targets.items():
+                member = guild.get_member(discord_id)
+                if member:
+                    await apply_crowdin_roles(member, link["words"])
+        return len(targets)
+
+
+async def remove_crowdin_roles(user_id: int):
+    for guild in crowdin_guilds():
+        member = guild.get_member(user_id)
+        if member:
+            await apply_crowdin_roles(member, 0, remove_all=True)
+
+
+class CrowdinVerifyView(discord.ui.View):
+    """Shown with the code: a link to the discussion and an 'I've posted it' button."""
+
+    def __init__(self, user_id: int):
+        super().__init__(timeout=cfg["CROWDIN_CODE_TTL_MINUTES"] * 60)
+        self.user_id = user_id
+        self.add_item(discord.ui.Button(label="Open discussion", style=discord.ButtonStyle.link,
+                                        url=cfg["CROWDIN_DISCUSSION_URL"]))
+
+    @discord.ui.button(label="I've posted it", style=discord.ButtonStyle.green, emoji="✅")
+    async def check(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()  # keeps the original message editable below
+        try:
+            ok, message = await crowdin_verify(self.user_id)
+        except Exception as e:
+            log("error", f"[CROWDIN-LINK] Verify failed for {interaction.user}: {e}")
+            await interaction.followup.send("❌ Couldn't reach Crowdin. Try again in a bit.", ephemeral=True)
+            return
+        if ok:
+            button.disabled = True
+            self.stop()
+            await interaction.edit_original_response(view=self)
+            try:
+                await sync_crowdin_roles(only=[self.user_id])
+                words = crowdin_links.get(self.user_id)["words"]
+                message += f"\n📊 You've translated **{words:,}** words so far."
+            except Exception as e:
+                log("warning", f"[CROWDIN-LINK] Initial sync failed for {interaction.user}: {e}")
+                message += "\nYour roles will be updated at the next sync."
+        await interaction.followup.send(message, ephemeral=True)
+
+
+crowdin_group = app_commands.Group(name="crowdin", description="Link your Crowdin account and earn translator roles",
+                                   guild_ids=[GUILD.id] if GUILD else None)
+crowdin_enabled = require("ENABLE_CROWDIN", "❌ Crowdin integration is disabled.")
+
+
+def crowdin_tiers_text() -> str:
+    return "\n".join(f"• **{words:,}** words → <@&{role_id}>" for words, role_id in ROLE_TIERS)
+
+
+@crowdin_group.command(name="link", description="Link your Crowdin account to your Discord account")
+@crowdin_enabled
+async def crowdin_link(interaction: discord.Interaction):
+    existing = crowdin_links.get(interaction.user.id)
+    if existing:
+        await interaction.response.send_message(
+            f"ℹ️ You're already linked to **{existing['username']}**. Use `/crowdin unlink` first to switch.",
+            ephemeral=True)
+        return
+    pending = crowdin_links.code_for(interaction.user.id)
+    embed = discord.Embed(
+        title="Link your Crowdin account", color=discord.Color.green(),
+        description=(f"1. Open the [verification discussion]({cfg['CROWDIN_DISCUSSION_URL']}) on Crowdin.\n"
+                     f"2. Post this code as a reply:\n```\n{pending.code}\n```\n"
+                     "3. Click **I've posted it** below.\n\n"
+                     f"The code expires <t:{int(pending.expires)}:R>."))
+    embed.add_field(name="Roles you can earn", value=crowdin_tiers_text() or "none configured", inline=False)
+    await interaction.response.send_message(embed=embed, view=CrowdinVerifyView(interaction.user.id), ephemeral=True)
+
+
+@crowdin_group.command(name="unlink", description="Unlink your Crowdin account (removes translator roles)")
+@crowdin_enabled
+async def crowdin_unlink(interaction: discord.Interaction):
+    link = crowdin_links.unlink(interaction.user.id)
+    if not link:
+        await interaction.response.send_message("ℹ️ You don't have a Crowdin account linked.", ephemeral=True)
+        return
+    await interaction.response.send_message(f"✅ Unlinked from **{link['username']}**.", ephemeral=True)
+    await remove_crowdin_roles(interaction.user.id)
+    log("info", f"[CROWDIN-UNLINK] {interaction.user} ({interaction.user.id}) unlinked {link['username']}")
+
+
+@crowdin_group.command(name="stats", description="Show translated words and the next role for you or someone else")
+@app_commands.describe(member="Whose stats to show (defaults to you)")
+@crowdin_enabled
+async def crowdin_stats(interaction: discord.Interaction, member: discord.Member | None = None):
+    target = member or interaction.user
+    link = crowdin_links.get(target.id)
+    if not link:
+        whose = "You don't" if target == interaction.user else f"{target.mention} doesn't"
+        await interaction.response.send_message(f"ℹ️ {whose} have a Crowdin account linked.", ephemeral=True)
+        return
+    words = link["words"]
+    lines = [f"**Crowdin:** {link['username']}", f"**Words translated:** {words:,}"]
+    upcoming = next_tier(words)
+    if upcoming:
+        lines.append(f"**Next role:** <@&{upcoming[1]}> in {upcoming[0] - words:,} words")
+    else:
+        lines.append("**All roles earned!**")
+    lines.append(f"-# Counts refresh every {cfg['CROWDIN_SYNC_INTERVAL_MINUTES']} min.")
+    await interaction.response.send_message("\n".join(lines), ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+
+@crowdin_group.command(name="sync", description="Refresh Crowdin word counts and roles now (admin only)")
+@admin_only
+@crowdin_enabled
+async def crowdin_sync(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        count = await sync_crowdin_roles()
+        await interaction.followup.send(f"✅ Synced {count} linked member(s).", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Crowdin sync failed: `{e}`", ephemeral=True)
+
+
+@crowdin_group.command(name="unlink-user", description="Unlink another member's Crowdin account (admin only)")
+@app_commands.describe(member="The member to unlink")
+@admin_only
+@crowdin_enabled
+async def crowdin_unlink_user(interaction: discord.Interaction, member: discord.Member):
+    link = crowdin_links.unlink(member.id)
+    if not link:
+        await interaction.response.send_message(f"ℹ️ {member.mention} has no Crowdin account linked.", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        f"✅ Unlinked {member.mention} from **{link['username']}**.", ephemeral=True)
+    await remove_crowdin_roles(member.id)
+    log("info", f"[CROWDIN-UNLINK-ADMIN] {interaction.user} unlinked {member} ({member.id})")
+
+
+bot.tree.add_command(crowdin_group)
+
+
 # --- Images ----------------------------------------------------------
 
 @bot.tree.command(name="demotivator", description="Turn an image into a demotivational poster", guild=GUILD)
@@ -937,6 +1152,10 @@ def print_startup_summary():
         "Birthdays": on(cfg["ENABLE_BIRTHDAYS"],
                         f"channel {cfg['BIRTHDAY_CHANNEL_ID']} | {cfg['BIRTHDAY_CHECK_HOUR']}:00 UTC | "
                         f"{len(birthdays.data)} registered"),
+        "Crowdin": on(cfg["ENABLE_CROWDIN"],
+                      f"project {cfg['CROWDIN_PROJECT_ID']} | {len(ROLE_TIERS)} tier(s) | "
+                      f"sync every {cfg['CROWDIN_SYNC_INTERVAL_MINUTES']} min | "
+                      f"{len(crowdin_links.data)} linked"),
         "Voice": on(cfg["ENABLE_VOICE"],
                     f"interval {cfg['VOICE_SOUND_INTERVAL_BASE']}±{cfg['VOICE_SOUND_INTERVAL_VARIANCE']}s | "
                     f"alone-timeout {cfg['VOICE_ALONE_DISCONNECT_SECONDS']}s"),

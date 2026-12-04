@@ -64,6 +64,14 @@ DEFAULTS = {
     "ENABLE_VOICE_SPONTANEOUS": True, "VOICE_SPONTANEOUS_CHECK_INTERVAL": 300,
     "VOICE_SPONTANEOUS_JOIN_CHANCE": 25, "VOICE_SPONTANEOUS_MIN_STAY": 60,
     "VOICE_SPONTANEOUS_MAX_STAY": 300,
+    # Crowdin
+    "ENABLE_CROWDIN": False, "CROWDIN_API_URL": "https://api.crowdin.com/api/v2",
+    "CROWDIN_PROJECT_ID": 0, "CROWDIN_DISCUSSION_URL": "",
+    "CROWDIN_ROLE_TIERS": "", "CROWDIN_STACK_ROLES": True,
+    "CROWDIN_SYNC_INTERVAL_MINUTES": 60, "CROWDIN_CODE_TTL_MINUTES": 30,
+    "CROWDIN_DELETE_VERIFICATION_REPLIES": True, "CROWDIN_ANNOUNCE_CHANNEL_ID": 0,
+    "CROWDIN_ANNOUNCE_MESSAGE": "{mention} translated {words} words on Crowdin and earned **{role}**!",
+    "CROWDIN_DATA_FILE": "crowdin_links.json",
 }
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -104,7 +112,7 @@ def parse_value(key: str, value: str):
 
 
 # Secrets come from environment variables or .env, never from config.txt.
-SECRET_KEYS = ("TOKEN", "LLM_API_KEY")
+SECRET_KEYS = ("TOKEN", "LLM_API_KEY", "CROWDIN_TOKEN")
 TOKEN_PLACEHOLDER = "YOUR_BOT_TOKEN_HERE"
 
 
@@ -206,6 +214,14 @@ def load_config() -> dict:
         fail("LLM_PERCENTAGE_VALUE must be between 0 and 100.")
     if not 0 <= config["BIRTHDAY_CHECK_HOUR"] <= 23:
         fail("BIRTHDAY_CHECK_HOUR must be between 0 and 23.")
+
+    if config["ENABLE_CROWDIN"]:
+        missing = [key for key in ("CROWDIN_TOKEN", "CROWDIN_PROJECT_ID", "CROWDIN_DISCUSSION_URL",
+                                   "CROWDIN_ROLE_TIERS") if not config[key]]
+        if missing:
+            fail(f"ENABLE_CROWDIN=true but {', '.join(missing)} not set "
+                 f"(CROWDIN_TOKEN goes in {ENV_FILE.name}, the rest in {CONFIG_FILE.name}).")
+    config["CROWDIN_API_URL"] = config["CROWDIN_API_URL"].rstrip("/")
 
     config["LLM_PROVIDER"] = config["LLM_PROVIDER"].lower()
     if not config["LLM_BASE_URL"]:

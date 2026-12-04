@@ -25,6 +25,7 @@
    - [6.4 Auto-Thread Channel](#64-auto-thread-channel)
    - [6.5 Chicken Out Detection](#65-chicken-out-detection)
    - [6.6 !hbm Command](#66-hbm-command)
+   - [6.7 Crowdin Translator Roles](#67-crowdin-translator-roles)
 7. [Commands Reference](#7-commands-reference)
 8. [Folder Structure](#8-folder-structure)
 9. [Troubleshooting](#9-troubleshooting)
@@ -46,6 +47,7 @@ Its core purpose is to add personality to a Discord server: it fires off random 
 | Chicken Out | Detects members who leave shortly after joining and posts a gif | `ENABLE_CHICKEN_OUT` |
 | !hbm | Sends `misc/hbm.png` to the current channel | *(prefix command)* |
 | Make it a Quote | Right-click a message → Apps → turns it into a quote image with the author's avatar | *(always on)* |
+| Crowdin Roles | Members link their Crowdin account and get roles for translated words | `ENABLE_CROWDIN` |
 
 ---
 
@@ -271,6 +273,31 @@ The `misc/` folder must be in the same directory as `bot.py`. If the file is mis
 
 ---
 
+### 6.7 Crowdin Translator Roles
+
+When `ENABLE_CROWDIN=true`, members can link their Crowdin account and earn roles for the words they translate in your Crowdin project. No web server or OAuth app is needed.
+
+**Linking:**
+
+1. The member runs `/crowdin link`. The bot replies (only they can see it) with a one-time code like `BRUH-1A2B3C4D` and a link to the verification Discussion.
+2. They post the code as a reply in that Discussion on Crowdin.
+3. They click **I've posted it**. The bot reads the Discussion's replies, finds the code and links the Discord account to whichever Crowdin account posted it. The reply is then deleted (`CROWDIN_DELETE_VERIFICATION_REPLIES`).
+
+A Crowdin account can be linked to only one Discord account. Codes expire after `CROWDIN_CODE_TTL_MINUTES`.
+
+**Roles:** every `CROWDIN_SYNC_INTERVAL_MINUTES` the bot generates a Crowdin *Top Members* report (words, all time, all languages) for linked accounts and gives the roles from `CROWDIN_ROLE_TIERS`. With `CROWDIN_STACK_ROLES=false` only the highest earned role is kept. Unlinking removes the tier roles. New roles can be announced in `CROWDIN_ANNOUNCE_CHANNEL_ID`.
+
+**Setup:**
+
+1. In your Crowdin project, open **Discussions** and start one (e.g. "Discord verification"). Copy its URL into `CROWDIN_DISCUSSION_URL`.
+2. Put the numeric project ID in `CROWDIN_PROJECT_ID`.
+3. Create a personal access token with Projects, Reports and Discussions scopes and put it in `.env` as `CROWDIN_TOKEN`. The token's account must be able to generate reports (project manager/owner).
+4. Set `CROWDIN_ROLE_TIERS`, e.g. `1000:<roleId>,5000:<roleId>`. The bot needs **Manage Roles** and its role must be above the tier roles.
+
+Links are stored in `crowdin_links.json` (git-ignored).
+
+---
+
 ## 7. Commands Reference
 
 ### Slash Commands
@@ -279,6 +306,11 @@ The `misc/` folder must be in the same directory as `bot.py`. If the file is mis
 |---|---|---|
 | `/suggest-msg` | Everyone | Submit a new message suggestion. |
 | `/reload-msgs` | Administrator | Reload both message files from disk. |
+| `/crowdin link` | Everyone | Get a verification code to link your Crowdin account. |
+| `/crowdin unlink` | Everyone | Unlink your Crowdin account and remove translator roles. |
+| `/crowdin stats [member]` | Everyone | Words translated and the next role. |
+| `/crowdin sync` | Administrator | Refresh word counts and roles now. |
+| `/crowdin unlink-user <member>` | Administrator | Unlink another member's Crowdin account. |
 
 ### Context Menu Commands *(right-click → Apps)*
 
@@ -304,11 +336,12 @@ bruh/                   ← building blocks used by bot.py
 ├── storage.py          ← message lists and birthdays
 ├── llm.py              ← LLM providers, chat history, vision
 ├── voice.py            ← voice channel joining and sounds
+├── crowdin.py          ← Crowdin account linking and word counts
 └── images.py           ← demotivator and quote images
 config.example.txt      ← documented config template
 config.txt              ← configuration (copied from the template on first run)
 .env.example            ← secrets template
-.env                    ← secrets: TOKEN, LLM_API_KEY (git-ignored)
+.env                    ← secrets: TOKEN, LLM_API_KEY, CROWDIN_TOKEN (git-ignored)
 default_msgs.txt        ← default random response messages
 mention_msgs.txt        ← mention response messages
 misc/
@@ -329,3 +362,5 @@ misc/
 | Chicken out fires on restart | By design - the in-memory join log is cleared on restart. Pre-restart members are not tracked. |
 | `/hbm` returns "file not found" | Create the `misc/` folder next to `bot.py` and put `hbm.png` inside it. |
 | Message not added after approval | The message may already be in the file. The button warns but will not duplicate. |
+| Crowdin roles not given | The bot needs **Manage Roles** and its role must be above the tier roles. Run `/crowdin sync` and check the console for errors. |
+| Crowdin code not found | The code must be posted as a reply in the exact discussion from `CROWDIN_DISCUSSION_URL`, and the token needs the Discussions read scope. |

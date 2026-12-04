@@ -7,3 +7,4 @@ config.txt
 birthday_data.json
 .idea/
 .env
+crowdin_links.json
