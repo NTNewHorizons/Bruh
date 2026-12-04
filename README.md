@@ -125,7 +125,7 @@ Successful start output:
 
 All settings live in `config.txt` next to `bot.py` (secrets go in `.env`, see above). Lines beginning with `#` are ignored. Values do **not** need to be quoted.
 
-> **ℹ️ Auto-tidy:** on every start, `config.txt` is rewritten to match the layout of `config.example.txt`: same sections and comments, with your values kept. Settings added in a new Bruh version appear with their defaults, and settings Bruh no longer uses (plus your own comments and stray lines) are removed. The console lists what was added or removed, and the previous file is saved as `config.txt.bak`. If the file already matches, it is left alone.
+> **ℹ️ Auto-tidy:** on every start, `config.txt` is rewritten to match the layout of `config.example.txt`: same sections and comments, with your values kept. Settings added in a new Bruh version appear with their defaults, and settings Bruh no longer uses (plus your own comments and stray lines) are removed. The console lists what was added or removed, and the previous file is saved as `config.txt.bak`. If the file already matches, it is left alone. `.env` is tidied the same way against `.env.example` (backup: `.env.bak`, git-ignored because it holds your secrets).
 
 ### Core
 

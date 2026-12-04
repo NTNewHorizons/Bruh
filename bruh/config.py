@@ -140,17 +140,17 @@ def raw_value(line: str) -> str:
     return line.partition("=")[2].strip()
 
 
-def tidy_config():
-    """Rewrite config.txt in config.example.txt's layout: the template's sections and comments,
-    with the user's values filled in. New settings appear with their defaults, settings Bruh no
-    longer knows are dropped. The previous file is kept as config.txt.bak."""
-    if not CONFIG_EXAMPLE.exists():
+def tidy_file(target: pathlib.Path, template: pathlib.Path):
+    """Rewrite `target` (config.txt or .env) in its template's layout: the template's sections and
+    comments, with the user's values filled in. New settings appear with their defaults, settings
+    Bruh no longer knows are dropped. The previous file is kept as <name>.bak."""
+    if not (target.exists() and template.exists()):
         return
-    old_lines = CONFIG_FILE.read_text(encoding="utf-8").splitlines()
+    old_lines = target.read_text(encoding="utf-8").splitlines()
     user = {pair[0]: raw_value(line) for line in old_lines if (pair := parse_line(line))}
 
     template_keys, new_lines = set(), []
-    for line in CONFIG_EXAMPLE.read_text(encoding="utf-8").splitlines():
+    for line in template.read_text(encoding="utf-8").splitlines():
         pair = parse_line(line)
         if pair:
             template_keys.add(pair[0])
@@ -162,11 +162,11 @@ def tidy_config():
         return
     added = sorted(template_keys - user.keys())
     removed = sorted(user.keys() - template_keys)
-    backup = CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak")
-    shutil.copyfile(CONFIG_FILE, backup)
-    CONFIG_FILE.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    backup = target.with_name(target.name + ".bak")
+    shutil.copyfile(target, backup)
+    target.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
-    print(f"🧹 Tidied {CONFIG_FILE.name} to match {CONFIG_EXAMPLE.name} (old file saved as {backup.name}).")
+    print(f"🧹 Tidied {target.name} to match {template.name} (old file saved as {backup.name}).")
     if added:
         print(f"   ➕ New settings with defaults: {', '.join(added)}")
     if removed:
@@ -236,7 +236,8 @@ def load_secrets(config_values: dict[str, str]) -> dict[str, str]:
 def load_config() -> dict:
     if CONFIG_FILE.exists():
         migrate_secrets_to_env()
-        tidy_config()
+        tidy_file(CONFIG_FILE, CONFIG_EXAMPLE)
+    tidy_file(ENV_FILE, ENV_EXAMPLE)
     if not (CONFIG_FILE.exists() and (ENV_FILE.exists() or os.environ.get("TOKEN"))):
         create_missing_templates()
 
