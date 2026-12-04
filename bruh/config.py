@@ -135,6 +135,44 @@ def read_key_values(path: pathlib.Path) -> dict[str, str]:
     return dict(pair for pair in map(parse_line, path.read_text(encoding="utf-8").splitlines()) if pair)
 
 
+def raw_value(line: str) -> str:
+    """The text after '=' exactly as written (quotes kept), for writing a value back."""
+    return line.partition("=")[2].strip()
+
+
+def tidy_config():
+    """Rewrite config.txt in config.example.txt's layout: the template's sections and comments,
+    with the user's values filled in. New settings appear with their defaults, settings Bruh no
+    longer knows are dropped. The previous file is kept as config.txt.bak."""
+    if not CONFIG_EXAMPLE.exists():
+        return
+    old_lines = CONFIG_FILE.read_text(encoding="utf-8").splitlines()
+    user = {pair[0]: raw_value(line) for line in old_lines if (pair := parse_line(line))}
+
+    template_keys, new_lines = set(), []
+    for line in CONFIG_EXAMPLE.read_text(encoding="utf-8").splitlines():
+        pair = parse_line(line)
+        if pair:
+            template_keys.add(pair[0])
+            if pair[0] in user:
+                line = f"{pair[0]}={user[pair[0]]}"
+        new_lines.append(line)
+
+    if new_lines == old_lines:
+        return
+    added = sorted(template_keys - user.keys())
+    removed = sorted(user.keys() - template_keys)
+    backup = CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak")
+    shutil.copyfile(CONFIG_FILE, backup)
+    CONFIG_FILE.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    print(f"🧹 Tidied {CONFIG_FILE.name} to match {CONFIG_EXAMPLE.name} (old file saved as {backup.name}).")
+    if added:
+        print(f"   ➕ New settings with defaults: {', '.join(added)}")
+    if removed:
+        print(f"   ➖ Removed unknown settings: {', '.join(removed)}")
+
+
 def migrate_secrets_to_env():
     """Older Bruh versions kept TOKEN / LLM_API_KEY in config.txt. Move them into .env
     (creating it from .env.example if needed) and comment them out in config.txt."""
@@ -198,6 +236,7 @@ def load_secrets(config_values: dict[str, str]) -> dict[str, str]:
 def load_config() -> dict:
     if CONFIG_FILE.exists():
         migrate_secrets_to_env()
+        tidy_config()
     if not (CONFIG_FILE.exists() and (ENV_FILE.exists() or os.environ.get("TOKEN"))):
         create_missing_templates()
 

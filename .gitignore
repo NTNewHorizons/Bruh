@@ -9,3 +9,4 @@ birthday_data.json
 .env
 crowdin_links.json
 logs/
+config.txt.bak
