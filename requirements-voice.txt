@@ -6,10 +6,14 @@ discord.py[voice]>=2.7.1
 davey>=0.2.0,<0.3
 discord-ext-voice-recv==0.5.2a179
 numpy
-webrtcvad-wheels
+# Better speech detection. No prebuilt wheel for Python 3.15 yet: there the bot falls back to a loudness threshold.
+webrtcvad-wheels; python_version < "3.15"
 
 # Speech-to-text, local (VOICE_STT_PROVIDER=faster_whisper). Not needed for groq / openai / openai_compat.
-faster-whisper>=1.1
+# On Python 3.15 its onnxruntime dependency has no wheel yet, and Bruh does not need it (vad_filter is off), so there run:
+#   pip install ctranslate2 tokenizers huggingface-hub av
+#   pip install --no-deps faster-whisper
+faster-whisper>=1.1; python_version < "3.15"
 
 # Text-to-speech: install only the one you use (APIs need nothing extra, except edge).
 #   qwen3  -> pip install -U qwen-tts
