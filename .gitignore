@@ -11,3 +11,5 @@ crowdin_links.json
 logs/
 config.txt.bak
 .env.bak
+voice_ignore.json
+voice/

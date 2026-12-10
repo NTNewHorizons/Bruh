@@ -296,6 +296,112 @@ VOICE_SPONTANEOUS_MAX_STAY=300
 
 
 
+# --- Voice: Listening & Talking ---
+# Bruh hears people in voice (speech-to-text), thinks with the LLM above and answers out loud
+# (text-to-speech). Each step can run locally (free) or through an API. Needs ENABLE_VOICE=true,
+# ENABLE_LLM=true, ffmpeg and: pip install -r requirements-voice.txt  (see README, "Voice Listening").
+ENABLE_VOICE_LISTEN=false
+
+# Post "Bruh is listening, /voice-ignore-me to opt out" in the voice channel's chat on join
+VOICE_LISTEN_ANNOUNCE=true
+
+# Also post everything heard and said into the voice channel's chat (handy for debugging)
+VOICE_POST_TRANSCRIPTS=false
+
+# Lines Bruh says when he joins, separated by | (one is picked at random). Empty = silent join.
+VOICE_GREETINGS=Howdy, партнёры!|Шериф Брух прибыл. Без резких движений.
+
+# File with the IDs of people who used /voice-ignore-me
+VOICE_IGNORE_FILE=voice_ignore.json
+
+# --- Voice: when to talk ---
+# Words that make Bruh answer, comma-separated (matched fuzzily, speech recognition mangles names).
+# Empty = брух, bruh, брюх, бруха, бруху, брухом
+VOICE_WAKE_WORDS=
+
+# After answering someone, Bruh also answers that person's next line without the wake word
+# if it comes within this many seconds
+VOICE_FOLLOWUP_SECONDS=8
+
+# 0-100: how often Bruh butts in on his own when everyone goes quiet. 0 = only when called.
+# Automatically rarer the more people are in the channel.
+VOICE_CHATTINESS=30
+
+# Minimum seconds between two unprompted remarks, and the most of them per 10 minutes
+VOICE_AMBIENT_COOLDOWN=45
+VOICE_AMBIENT_MAX_PER_10MIN=4
+
+# Longest spoken reply, in characters
+VOICE_MAX_REPLY_CHARS=300
+
+# If someone starts talking while Bruh speaks, skip the rest of his reply after the current sentence
+VOICE_STOP_WHEN_INTERRUPTED=true
+
+# Extra system-prompt text for voice. Empty = the built-in one (spoken style, Primm Slim's cowboy manner).
+VOICE_LLM_EXTRA_PROMPT=
+
+# --- Voice: hearing ---
+# 0-3: how strictly noise is filtered out (3 = strictest)
+VOICE_VAD_AGGRESSIVENESS=2
+
+# Silence (ms) that ends a phrase, and the shortest phrase (ms) worth transcribing
+VOICE_END_SILENCE_MS=700
+VOICE_MIN_SPEECH_MS=300
+
+# Speech-to-text, local or API:
+#   faster_whisper - local and free. VOICE_STT_MODEL: tiny / base / small (CPU) ... large-v3-turbo (GPU)
+#   groq           - API, very fast, free tier with limits. Key in .env: VOICE_STT_API_KEY
+#   openai         - API, paid. Key in .env: VOICE_STT_API_KEY
+#   openai_compat  - any server with the OpenAI transcription API at VOICE_STT_URL (local or remote)
+# Note: with an API, what people say in voice is sent to that company.
+VOICE_STT_PROVIDER=faster_whisper
+# Empty = provider default (faster_whisper: small, groq: whisper-large-v3-turbo, openai: gpt-4o-mini-transcribe)
+VOICE_STT_MODEL=
+# Empty = provider default
+VOICE_STT_URL=
+# Local only: auto / cpu / cuda
+VOICE_STT_DEVICE=auto
+# Local only. Empty = int8 on CPU, best available on GPU
+VOICE_STT_COMPUTE_TYPE=
+# Language code (ru, en, ...). Empty = detect per phrase (slower, less accurate)
+VOICE_STT_LANGUAGE=ru
+# Hint text for Whisper: names and words it should expect. Empty = built-in hint with Bruh's name
+VOICE_STT_PROMPT=
+
+# --- Voice: speaking ---
+# Text-to-speech, local:
+#   qwen3         - Qwen3-TTS, clones the voice in VOICE_TTS_REFERENCE. Best quality, wants an NVIDIA GPU.
+#                   VOICE_TTS_MODEL: Qwen/Qwen3-TTS-12Hz-1.7B-Base (~6 GB VRAM) or ...-0.6B-Base (~3 GB)
+#   xtts          - XTTS-v2, clones VOICE_TTS_REFERENCE, copes with CPU better. Non-commercial license.
+#   piper         - fast on any CPU, no cloning: VOICE_TTS_MODEL = path to a Piper .onnx voice
+# Text-to-speech, API (key in .env: VOICE_TTS_API_KEY):
+#   qwen_api      - Qwen3-TTS on Alibaba Cloud Model Studio. VOICE_TTS_VOICE = stock voice or your cloned voice
+#   elevenlabs    - VOICE_TTS_VOICE = voice ID
+#   fish_audio    - VOICE_TTS_VOICE = voice model ID (reference_id)
+#   openai        - no cloning. VOICE_TTS_VOICE = onyx, ash, ...
+#   openai_compat - any server with the OpenAI speech API at VOICE_TTS_URL (VOICE_TTS_VOICE = its voice name)
+#   edge          - Microsoft Edge voices, free, no key, no cloning. VOICE_TTS_VOICE = ru-RU-DmitryNeural, ...
+VOICE_TTS_PROVIDER=qwen3
+# Empty = provider default
+VOICE_TTS_MODEL=
+VOICE_TTS_VOICE=
+VOICE_TTS_URL=
+# Voice sample to clone (qwen3, xtts): 5-30 s of clean speech
+VOICE_TTS_REFERENCE=voice/primm_slim.wav
+# What is said in the sample, word for word (qwen3). Makes the clone much closer. Empty = timbre only
+VOICE_TTS_REFERENCE_TEXT=
+VOICE_TTS_LANGUAGE=ru
+# Local only: auto / cpu / cuda
+VOICE_TTS_DEVICE=auto
+# Every spoken line is cached here, so repeats are instant
+VOICE_TTS_CACHE_FOLDER=voice/cache
+
+# ffmpeg audio filter that makes the voice sound like a Protectron's speaker.
+# default = the built-in one, empty = clean voice, or write your own ffmpeg -af chain.
+VOICE_ROBOT_FILTER=default
+
+
+
 # --- Crowdin Translator Roles ---
 # Members link their Crowdin account with /crowdin link: the bot gives them a one-time code,
 # they post it as a reply in a Discussion on your Crowdin project, and the bot checks who posted it.

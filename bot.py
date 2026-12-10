@@ -76,6 +76,7 @@ class BruhBot(commands.Bot):
         global voice_manager
         if cfg["ENABLE_VOICE"]:
             voice_manager = VoiceManager(self)
+            asyncio.create_task(voice_manager.warm_up(), name="voice-warm-up")
             if cfg["ENABLE_VOICE_SPONTANEOUS"]:
                 asyncio.create_task(voice_manager.spontaneous_loop(), name="voice-spontaneous")
 
@@ -838,6 +839,45 @@ async def voice_disconnect(interaction: discord.Interaction):
         await interaction.response.send_message("✅ Disconnected from voice.", ephemeral=True)
     else:
         await interaction.response.send_message("ℹ️ Bot is not currently in a voice channel.", ephemeral=True)
+
+
+@bot.tree.command(name="voice-join", description="Make Bruh join your voice channel (admin only)", guild=GUILD)
+@admin_only
+@voice_enabled
+async def voice_join(interaction: discord.Interaction):
+    state = getattr(interaction.user, "voice", None)
+    if not state or not state.channel:
+        await interaction.response.send_message("ℹ️ Join a voice channel first.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    ok = await voice_manager.join(state.channel, "invited", state.channel)
+    await interaction.followup.send("✅ Joined." if ok else "❌ Could not connect (see console).", ephemeral=True)
+
+
+@bot.tree.command(name="voice-say", description="Make Bruh say something in voice (admin only)", guild=GUILD)
+@app_commands.describe(text="What to say")
+@admin_only
+@voice_enabled
+async def voice_say(interaction: discord.Interaction, text: str):
+    session = voice_manager.sessions.get(interaction.guild_id) if interaction.guild_id else None
+    if not session:
+        await interaction.response.send_message(
+            "ℹ️ Bruh is not listening in a voice channel here (needs ENABLE_VOICE_LISTEN=true and /voice-join).",
+            ephemeral=True)
+        return
+    await interaction.response.send_message("🗣️ Okay.", ephemeral=True)
+    await session.say(text)
+
+
+@bot.tree.command(name="voice-ignore-me", description="Stop (or start again) letting Bruh hear you in voice",
+                  guild=GUILD)
+@voice_enabled
+async def voice_ignore_me(interaction: discord.Interaction):
+    ignored = voice_manager.toggle_ignore(interaction.user.id)
+    log("info", f"[VOICE-IGNORE] {interaction.user} ({interaction.user.id}) ignored={ignored}")
+    await interaction.response.send_message(
+        "🙉 Bruh no longer hears you in voice. Run it again to undo." if ignored
+        else "👂 Bruh can hear you in voice again.", ephemeral=True)
 
 
 # --- Crowdin ---------------------------------------------------------

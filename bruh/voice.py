@@ -1,11 +1,14 @@
-"""Voice channels: joining, random sound playback, leaving when alone."""
+"""Voice channels: joining, random sound playback, leaving when alone, and (optionally)
+listening and talking back - see voice_listen.py."""
 import asyncio
+import json
 import pathlib
 import random
 
 import discord
 
 from .config import BOT_DIR, SOUND_EXTENSIONS, cfg, clip, log
+from .voice_listen import VoiceSession, listening_available, voice_recv
 
 def split_join(response: str) -> tuple[bool, str]:
     """If the LLM reply starts with the word JOIN, return (True, rest of the reply)."""
@@ -29,6 +32,51 @@ class VoiceManager:
         self.tasks: dict[int, list[asyncio.Task]] = {}  # guild_id -> watcher/sound tasks
         self.sounds: list[pathlib.Path] = []
         self.load_sounds()
+        self.sessions: dict[int, VoiceSession] = {}  # guild_id -> listening session
+        self.play_locks: dict[int, asyncio.Lock] = {}
+        self.ignore_file = BOT_DIR / cfg["VOICE_IGNORE_FILE"]
+        self.ignored: set[int] = self._load_ignored()
+        self.stt = self.tts = None
+        self.listening = False
+        if cfg["ENABLE_VOICE_LISTEN"]:
+            missing = listening_available()
+            if missing:
+                print(f"❌ ENABLE_VOICE_LISTEN=true but {missing}. Run: pip install -r requirements-voice.txt")
+            else:
+                from .stt import SpeechToText
+                from .tts import TextToSpeech
+                self.stt, self.tts, self.listening = SpeechToText(), TextToSpeech(), True
+                print(f"👂 Voice listening on: STT={self.stt.describe()}, TTS={self.tts.describe()}")
+
+    async def warm_up(self):
+        """Load the speech models at startup instead of on the first word somebody says."""
+        if not self.listening:
+            return
+        for model in (self.stt, self.tts):
+            try:
+                await model.warm_up()
+            except Exception as e:
+                print(f"❌ Could not load {type(model).__name__}: {type(e).__name__}: {e}")
+
+    # --- Opt-out list ---------------------------------------------------
+
+    def _load_ignored(self) -> set[int]:
+        try:
+            return {int(x) for x in json.loads(self.ignore_file.read_text(encoding="utf-8"))}
+        except FileNotFoundError:
+            return set()
+        except Exception as e:
+            print(f"⚠️  Could not read {self.ignore_file.name}: {e}")
+            return set()
+
+    def toggle_ignore(self, user_id: int) -> bool:
+        """Flip whether Bruh listens to this user; returns True if they are now ignored."""
+        if user_id in self.ignored:
+            self.ignored.discard(user_id)
+        else:
+            self.ignored.add(user_id)
+        self.ignore_file.write_text(json.dumps(sorted(self.ignored)), encoding="utf-8")
+        return user_id in self.ignored
 
     def load_sounds(self):
         folder = BOT_DIR / cfg["SOUNDS_FOLDER"]
@@ -63,7 +111,8 @@ class VoiceManager:
             await self._reset_voice_state(channel.guild)
             log("info", f"[VOICE] Connecting to #{channel.name} (attempt {attempt}/{attempts})")
             try:
-                vc = await channel.connect(self_mute=True, self_deaf=False, reconnect=False, timeout=20.0)
+                kwargs = {"cls": voice_recv.VoiceRecvClient} if self.listening else {}
+                vc = await channel.connect(self_mute=True, self_deaf=False, reconnect=False, timeout=20.0, **kwargs)
                 if vc.is_connected():
                     return vc
                 log("warning", f"[VOICE] connect() returned a dead client (attempt {attempt}).")
@@ -105,6 +154,14 @@ class VoiceManager:
         tasks_ = [asyncio.create_task(self._watch(guild_id, mode))]
         if cfg["ENABLE_VOICE_SOUNDS"] and self.sounds:
             tasks_.append(asyncio.create_task(self._sound_loop(guild_id)))
+        if self.listening:
+            try:
+                session = VoiceSession(self, vc, text_channel)
+                tasks_ += session.start()
+                self.sessions[guild_id] = session
+                tasks_.append(asyncio.create_task(session.greet()))
+            except Exception as e:
+                print(f"❌ Could not start listening: {type(e).__name__}: {e}")
         self.tasks[guild_id] = tasks_
         log("info", f"[VOICE] Joined #{channel.name} in guild {guild_id} (mode={mode})")
         print(f"🎙️ Joined voice: #{channel.name} (mode={mode})")
@@ -112,6 +169,9 @@ class VoiceManager:
 
     async def disconnect(self, guild_id: int, reason: str = "manual") -> bool:
         current = asyncio.current_task()
+        session = self.sessions.pop(guild_id, None)
+        if session:
+            session.stop()
         for task in self.tasks.pop(guild_id, []):
             if task is not current:
                 task.cancel()
@@ -140,37 +200,52 @@ class VoiceManager:
             vc = self.clients.get(guild_id)
             if not vc or not vc.is_connected():
                 return
+            session = self.sessions.get(guild_id)
+            if session and session.brain.busy:
+                continue  # don't fart over our own sentence
             if self.sounds and not vc.is_playing():
-                await self._play_sound(vc, random.choice(self.sounds))
+                await self.play(guild_id, random.choice(self.sounds))
 
-    @staticmethod
-    async def _play_sound(vc: discord.VoiceClient, path: pathlib.Path):
-        """Unmute, play the file, mute again."""
-        log("info", f"[VOICE] Playing sound: {path.name}")
-        print(f"🔊 Playing: {path.name}")
-        done = asyncio.Event()
-        loop = asyncio.get_running_loop()
-
-        def after(error):
-            if error:
-                log("warning", f"[VOICE] Playback error: {error}")
-            loop.call_soon_threadsafe(done.set)
-
-        try:
-            await vc.guild.change_voice_state(channel=vc.channel, self_mute=False, self_deaf=False)
-            vc.play(discord.FFmpegPCMAudio(str(path), options="-vn"), after=after)
+    async def mute(self, guild_id: int, muted: bool = True):
+        vc = self.clients.get(guild_id)
+        if vc and vc.is_connected():
             try:
-                await asyncio.wait_for(done.wait(), timeout=300)
-            except asyncio.TimeoutError:
-                vc.stop()
-        except Exception as e:
-            log("error", f"[VOICE] Playback failed ({path.name}): {type(e).__name__}: {e}")
-        finally:
-            if vc.is_connected():
+                await vc.guild.change_voice_state(channel=vc.channel, self_mute=muted, self_deaf=False)
+            except Exception as e:
+                log("warning", f"[VOICE] Could not {'mute' if muted else 'unmute'}: {e}")
+
+    async def play(self, guild_id: int, path: pathlib.Path, audio_filter: str = "",
+                   keep_unmuted: bool = False):
+        """Unmute, play the file (through an ffmpeg audio filter, if given), mute again."""
+        vc = self.clients.get(guild_id)
+        if not vc or not vc.is_connected():
+            return
+        lock = self.play_locks.setdefault(guild_id, asyncio.Lock())
+        async with lock:
+            log("info", f"[VOICE] Playing: {path.name}")
+            done = asyncio.Event()
+            loop = asyncio.get_running_loop()
+
+            def after(error):
+                if error:
+                    log("warning", f"[VOICE] Playback error: {error}")
+                loop.call_soon_threadsafe(done.set)
+
+            options = "-vn" + (f' -af "{audio_filter}"' if audio_filter else "")
+            try:
+                await self.mute(guild_id, False)
+                if vc.is_playing():
+                    vc.stop()
+                vc.play(discord.FFmpegPCMAudio(str(path), options=options), after=after)
                 try:
-                    await vc.guild.change_voice_state(channel=vc.channel, self_mute=True, self_deaf=False)
-                except Exception as e:
-                    log("warning", f"[VOICE] Could not re-mute: {e}")
+                    await asyncio.wait_for(done.wait(), timeout=300)
+                except asyncio.TimeoutError:
+                    vc.stop()
+            except Exception as e:
+                log("error", f"[VOICE] Playback failed ({path.name}): {type(e).__name__}: {e}")
+            finally:
+                if not keep_unmuted:
+                    await self.mute(guild_id, True)
 
     async def _watch(self, guild_id: int, mode: str):
         """Leave when alone (or, for spontaneous joins, when the stay timer runs out)."""
@@ -236,6 +311,9 @@ class VoiceManager:
             "Sounds enabled": yes_no(cfg["ENABLE_VOICE_SOUNDS"]),
             "Sound interval": f"{cfg['VOICE_SOUND_INTERVAL_BASE']}s ± {cfg['VOICE_SOUND_INTERVAL_VARIANCE']}s",
             "Alone timeout": f"{cfg['VOICE_ALONE_DISCONNECT_SECONDS']}s",
+            "Listening": yes_no(self.listening),
+            "STT / TTS": f"{self.stt.describe()} / {self.tts.describe()}" if self.listening else "-",
+            "Ignored users": str(len(self.ignored)),
         }
         for name, value in fields.items():
             embed.add_field(name=name, value=value, inline=True)
@@ -244,5 +322,7 @@ class VoiceManager:
             for gid, vc in self.clients.items() if vc.channel
         ]
         embed.add_field(name="Active sessions", value="\n".join(sessions) or "None", inline=False)
+        for gid, session in self.sessions.items():
+            embed.add_field(name=f"Listening in {gid}", value="\n".join(session.status_lines()), inline=False)
         embed.set_footer(text=f"Sounds folder: {BOT_DIR / cfg['SOUNDS_FOLDER']}")
         return embed

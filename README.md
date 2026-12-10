@@ -26,6 +26,7 @@
    - [6.5 Chicken Out Detection](#65-chicken-out-detection)
    - [6.6 !hbm Command](#66-hbm-command)
    - [6.7 Crowdin Translator Roles](#67-crowdin-translator-roles)
+   - [6.8 Voice Listening & Talking](#68-voice-listening--talking)
 7. [Commands Reference](#7-commands-reference)
 8. [Folder Structure](#8-folder-structure)
 9. [Troubleshooting](#9-troubleshooting)
@@ -48,6 +49,7 @@ Its core purpose is to add personality to a Discord server: it fires off random 
 | !hbm | Sends `misc/hbm.png` to the current channel | *(prefix command)* |
 | Make it a Quote | Right-click a message → Apps → turns it into a quote image with the author's avatar | *(always on)* |
 | Crowdin Roles | Members link their Crowdin account and get roles for translated words | `ENABLE_CROWDIN` |
+| Voice Talking | Hears people in voice, answers out loud in a cloned voice (local or API) | `ENABLE_VOICE_LISTEN` |
 
 ---
 
@@ -298,6 +300,61 @@ A Crowdin account can be linked to only one Discord account. Codes expire after 
 
 Links are stored in `crowdin_links.json` (git-ignored).
 
+### 6.8 Voice Listening & Talking
+
+With `ENABLE_VOICE_LISTEN=true` Bruh hears what people say in a voice channel, thinks with the LLM from the LLM section and answers out loud. By default he talks in **Primm Slim's** voice: a clone of a voice sample, run through a "Protectron speaker" audio filter. Each step (hearing, thinking, speaking) can run **locally for free** or through an **API**.
+
+```
+each person's audio (Discord sends one stream per speaker, so we always know who talks)
+ → DAVE decryption → WebRTC VAD cuts it into phrases → speech-to-text (Whisper locally, or an API)
+ → the brain decides whether to answer → your LLM (local Ollama or an API)
+ → text-to-speech (Qwen3-TTS / XTTS / Piper locally, or an API) → robot filter (ffmpeg)
+ → played in the channel, one sentence at a time
+```
+
+**When he talks** (`bruh/voice_brain.py`):
+
+- **Called by name:** "брух", "bruh", "брюх"… anywhere in a phrase, matched loosely because speech recognition mangles names. He always answers.
+- **Follow-up:** the person he just answered can carry on without saying his name for `VOICE_FOLLOWUP_SECONDS`.
+- **Butting in:** once everyone has been quiet for ~1.5 s after something new was said, he *may* add a remark. How often depends on `VOICE_CHATTINESS`, and he does it less the more people are in the channel. A cooldown and a cap per 10 minutes apply, and the LLM can always answer `PASS`.
+- **Many people at once:** only one answer is prepared at a time. Anyone who calls him meanwhile is answered together in the next reply ("Вася — нет. Петя — тоже нет."). A remark the conversation has already moved past is dropped. He waits for people to stop talking before he speaks, and if someone talks over him he skips the rest of a long reply.
+- **Actions:** the LLM can add `[SOUND:name]` to play a file from `sounds/`, or `[LEAVE]` to leave the channel. Random sounds pause while he is talking.
+
+**Choosing local or API**
+
+| Step | Local (free) | API (key in `.env`) |
+|---|---|---|
+| Hearing: `VOICE_STT_PROVIDER` | `faster_whisper` | `groq` (free tier, fastest), `openai`, `openai_compat` (`VOICE_STT_API_KEY`) |
+| Thinking: `LLM_PROVIDER` | `ollama`, `lmstudio` | `groq`, `openrouter`, `openai`, `anthropic`, … (`LLM_API_KEY`) |
+| Speaking: `VOICE_TTS_PROVIDER` | `qwen3` (clone, GPU), `xtts` (clone, CPU ok), `piper` (no clone, any CPU) | `qwen_api`, `elevenlabs`, `fish_audio` (all can use a cloned voice), `openai`, `openai_compat`, `edge` (free, no key, no clone) (`VOICE_TTS_API_KEY`) |
+
+The steps mix freely, e.g. Groq for hearing on a machine without a GPU and Qwen3-TTS locally for the voice. With an API for hearing, what people say is sent to that company, and Bruh says so when he joins. API voices with cloning (`qwen_api`, `elevenlabs`, `fish_audio`): clone or pick the voice on the provider's site, then put its ID or name in `VOICE_TTS_VOICE`. For `qwen_api`, a cloned voice also needs `VOICE_TTS_MODEL` set to the target model it was made for.
+
+**Setup**
+
+1. `pip install -r requirements.txt -r requirements-voice.txt`, plus the local TTS you chose: `pip install -U qwen-tts` (qwen3), `coqui-tts` (xtts), `piper-tts` (piper) or `edge-tts` (edge). ffmpeg must be installed (it already is if voice sounds work).
+2. Set `ENABLE_VOICE=true`, `ENABLE_LLM=true` and `ENABLE_VOICE_LISTEN=true`, then pick the providers above. API keys go in `.env`.
+3. **The voice sample** (for `qwen3` / `xtts`). Put 5-30 seconds of clean speech in `voice/primm_slim.wav` (git-ignored: the game's audio is Bethesda's, so don't commit or share it). For `qwen3`, also write what is said in it, word for word, in `VOICE_TTS_REFERENCE_TEXT`; the clone gets much closer. To get Primm Slim's lines from your own copy of Fallout: New Vegas:
+   - open `Data/Fallout - Voices1.bsa` with a BSA extractor (BSA Browser or FNVEdit). Voice lines are `.ogg` files under `sound/voice/falloutnv.esm/<voice type>/`. Find Primm Slim's folder (its name should contain `primm`; if not, look up his voice type in FNVEdit);
+   - extract a few lines, then convert and join them: `ffmpeg -i a.ogg -i b.ogg -i c.ogg -filter_complex concat=n=3:v=0:a=1 -ac 1 -ar 24000 voice/primm_slim.wav`.
+
+   Pick lines without music or effects. The robot filter is added by Bruh (`VOICE_ROBOT_FILTER`), so if the sample is already very metallic, set `VOICE_ROBOT_FILTER=` (empty).
+4. Start the bot. Local models download on first start (Whisper small ~0.5 GB, Qwen3-TTS 1.7B ~4 GB). Then use `/voice-join` in a voice channel, or invite Bruh the usual way. Test the voice with `/voice-say`.
+
+**Hardware for the local options**
+
+| Setup | Hearing | Speaking | Reply time |
+|---|---|---|---|
+| NVIDIA GPU (8 GB+) | `faster_whisper` + `large-v3-turbo` | `qwen3` (1.7B) | ~1.5-3 s |
+| NVIDIA GPU (4-6 GB) | `faster_whisper` + `small` | `qwen3` with `Qwen/Qwen3-TTS-12Hz-0.6B-Base` | ~2-4 s |
+| CPU only | `faster_whisper` + `small`/`base`, or `groq` | `xtts` (2-6 s per sentence), `piper`, or an API | ~3-8 s |
+
+**Privacy:** on joining, Bruh posts that he is listening (`VOICE_LISTEN_ANNOUNCE`). Audio is never written to disk; only the text of the last few minutes is kept in memory. Anyone can run `/voice-ignore-me` and Bruh drops their audio before it is even decoded.
+
+**Licenses:** faster-whisper (MIT), Qwen3-TTS (Apache 2.0), Piper (MIT/GPL), davey (MIT) and WebRTC VAD (BSD) are free for any use. XTTS-v2 weights are under the Coqui Public Model License: free, but **non-commercial only**. APIs follow their own terms. Most forbid cloning a voice you have no rights to, which includes a game character.
+
+**Troubleshooting:** if Bruh joins but never reacts, turn on `VOICE_POST_TRANSCRIPTS=true` and look at `/voice-status`. A growing "DAVE decrypt failures" count means the E2EE support did not work with your library versions: keep the exact versions from `requirements-voice.txt`. Whisper inventing phrases in silence ("Продолжение следует…") is filtered out; if noise still gets through, raise `VOICE_VAD_AGGRESSIVENESS` or `VOICE_MIN_SPEECH_MS`. API errors (wrong key, unknown voice) are printed to the console with the provider's message.
+
 ---
 
 ## 7. Commands Reference
@@ -313,6 +370,11 @@ Links are stored in `crowdin_links.json` (git-ignored).
 | `/crowdin stats [member]` | Everyone | Words translated and the next role. |
 | `/crowdin sync` | Administrator | Refresh word counts and roles now. |
 | `/crowdin unlink-user <member>` | Administrator | Unlink another member's Crowdin account. |
+| `/voice-join` | Administrator | Bruh joins your voice channel. |
+| `/voice-say <text>` | Administrator | Bruh says the text out loud (tests the voice). |
+| `/voice-ignore-me` | Everyone | Bruh stops (or starts again) hearing you in voice. |
+| `/voice-status` | Administrator | Voice connection, listening and STT/TTS status. |
+| `/voice-disconnect` | Administrator | Force Bruh out of voice. |
 
 ### Context Menu Commands *(right-click → Apps)*
 
@@ -338,16 +400,23 @@ bruh/                   ← building blocks used by bot.py
 ├── storage.py          ← message lists and birthdays
 ├── llm.py              ← LLM providers, chat history, vision
 ├── voice.py            ← voice channel joining and sounds
+├── voice_listen.py     ← hearing and talking in voice (audio in/out, sessions)
+├── voice_brain.py      ← when to talk in voice, reply parsing
+├── vad.py              ← cutting audio into phrases
+├── stt.py              ← speech-to-text (local Whisper or APIs)
+├── tts.py              ← text-to-speech (local Qwen3-TTS / XTTS / Piper or APIs) and the robot filter
 ├── crowdin.py          ← Crowdin account linking and word counts
 └── images.py           ← demotivator and quote images
 config.example.txt      ← documented config template
 config.txt              ← configuration (copied from the template on first run)
 .env.example            ← secrets template
-.env                    ← secrets: TOKEN, LLM_API_KEY, CROWDIN_TOKEN (git-ignored)
+.env                    ← secrets: TOKEN, LLM_API_KEY, CROWDIN_TOKEN, VOICE_*_API_KEY (git-ignored)
 default_msgs.txt        ← default random response messages
 mention_msgs.txt        ← mention response messages
 misc/
 └── hbm.png             ← image used by /hbm command
+voice/                  ← voice sample (primm_slim.wav) and TTS cache (git-ignored)
+requirements-voice.txt  ← optional packages for voice listening
 ```
 
 ---

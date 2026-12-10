@@ -1,0 +1,19 @@
+# Optional: voice listening & talking (ENABLE_VOICE_LISTEN=true).
+# pip install -r requirements.txt -r requirements-voice.txt
+#
+# Discord voice is end-to-end encrypted (DAVE) since March 2026: discord.py must be 2.7+ with davey.
+discord.py[voice]>=2.7.1
+davey>=0.2.0,<0.3
+discord-ext-voice-recv==0.5.2a179
+numpy
+webrtcvad-wheels
+
+# Speech-to-text, local (VOICE_STT_PROVIDER=faster_whisper). Not needed for groq / openai / openai_compat.
+faster-whisper>=1.1
+
+# Text-to-speech: install only the one you use (APIs need nothing extra, except edge).
+#   qwen3  -> pip install -U qwen-tts
+#   xtts   -> pip install coqui-tts
+#   piper  -> pip install piper-tts
+#   edge   -> pip install edge-tts
+# For qwen3 / xtts on an NVIDIA GPU install PyTorch with CUDA first: https://pytorch.org/get-started/locally/
