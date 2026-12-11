@@ -316,10 +316,10 @@ class VoiceSession:
     async def greet(self):
         if cfg["VOICE_LISTEN_ANNOUNCE"]:
             stt = self.manager.stt
-            where = (f"речь распознаётся через {stt.provider}" if stt.is_api
-                     else "речь распознаётся локально")
-            await self._post(f"🎙️ Брух слушает этот войс ({where}, звук не сохраняется). "
-                             "Не хочешь, чтобы он тебя слышал - `/voice-ignore-me`.")
+            where = (f"speech is transcribed by {stt.provider}" if stt.is_api
+                     else "speech is transcribed locally")
+            await self._post(f"🎙️ Bruh is listening to this voice channel ({where}, audio is not saved). "
+                             "Don't want him to hear you? `/voice-ignore-me`.")
         line = random.choice([s.strip() for s in cfg["VOICE_GREETINGS"].split("|") if s.strip()] or [""])
         if line:
             await self.say(line)

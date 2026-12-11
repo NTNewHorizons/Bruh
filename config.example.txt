@@ -309,7 +309,7 @@ VOICE_LISTEN_ANNOUNCE=true
 VOICE_POST_TRANSCRIPTS=false
 
 # Lines Bruh says when he joins, separated by | (one is picked at random). Empty = silent join.
-VOICE_GREETINGS=Howdy, партнёры!|Шериф Брух прибыл. Без резких движений.
+VOICE_GREETINGS=Howdy, partners!|Sheriff Bruh has arrived. No sudden moves.
 
 # File with the IDs of people who used /voice-ignore-me
 VOICE_IGNORE_FILE=voice_ignore.json
