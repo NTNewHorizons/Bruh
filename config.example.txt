@@ -309,7 +309,7 @@ VOICE_LISTEN_ANNOUNCE=true
 VOICE_POST_TRANSCRIPTS=false
 
 # Lines Bruh says when he joins, separated by | (one is picked at random). Empty = silent join.
-VOICE_GREETINGS=Howdy, partners!|Sheriff Bruh has arrived. No sudden moves.
+VOICE_GREETINGS=Bruh has joined the chat.|What's up, everyone?
 
 # File with the IDs of people who used /voice-ignore-me
 VOICE_IGNORE_FILE=voice_ignore.json
@@ -342,7 +342,8 @@ VOICE_REPLY_SOUND_COOLDOWN=180
 # If someone starts talking while Bruh speaks, skip the rest of his reply after the current sentence
 VOICE_STOP_WHEN_INTERRUPTED=true
 
-# Extra system-prompt text for voice. Empty = the built-in one (spoken style, Primm Slim's cowboy manner).
+# Extra system-prompt text for voice. Empty = the built-in one (short spoken replies, no markdown or emojis).
+# Only the voice is Primm Slim's: Bruh keeps his own personality from PROMPT.txt.
 VOICE_LLM_EXTRA_PROMPT=
 
 # --- Voice: hearing ---

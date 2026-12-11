@@ -302,7 +302,7 @@ Links are stored in `crowdin_links.json` (git-ignored).
 
 ### 6.8 Voice Listening & Talking
 
-With `ENABLE_VOICE_LISTEN=true` Bruh hears what people say in a voice channel, thinks with the LLM from the LLM section and answers out loud. By default he talks in **Primm Slim's** voice: a clone of a voice sample, run through a "Protectron speaker" audio filter. Each step (hearing, thinking, speaking) can run **locally for free** or through an **API**.
+With `ENABLE_VOICE_LISTEN=true` Bruh hears what people say in a voice channel, thinks with the LLM from the LLM section and answers out loud. By default he talks in **Primm Slim's** voice (only the voice: the personality stays Bruh's own from `PROMPT.txt`): a clone of a voice sample, run through a "Protectron speaker" audio filter. Each step (hearing, thinking, speaking) can run **locally for free** or through an **API**.
 
 ```
 each person's audio (Discord sends one stream per speaker, so we always know who talks)
@@ -335,7 +335,7 @@ The steps mix freely, e.g. Groq for hearing on a machine without a GPU and Qwen3
 1. `pip install -r requirements.txt -r requirements-voice.txt`, plus the local TTS you chose: `pip install -U qwen-tts` (qwen3), `coqui-tts` (xtts), `piper-tts` (piper) or `edge-tts` (edge). ffmpeg must be installed (it already is if voice sounds work). On Python 3.15 `onnxruntime` and `webrtcvad-wheels` have no wheels yet: `requirements-voice.txt` skips them there, local Whisper is installed with `pip install ctranslate2 tokenizers huggingface-hub av` and then `pip install --no-deps faster-whisper` (Bruh does not use the part that needs `onnxruntime`), and phrases are cut by loudness instead of WebRTC VAD.
 2. Set `ENABLE_VOICE=true`, `ENABLE_LLM=true` and `ENABLE_VOICE_LISTEN=true`, then pick the providers above. API keys go in `.env`.
 3. **The voice sample** (for `qwen3` / `xtts`). Put 5-30 seconds of clean speech in `voice/primm_slim.wav` (git-ignored: the game's audio is Bethesda's, so don't commit or share it). For `qwen3`, also write what is said in it, word for word, in `VOICE_TTS_REFERENCE_TEXT`; the clone gets much closer. To get Primm Slim's lines from your own copy of Fallout: New Vegas:
-   - open `Data/Fallout - Voices1.bsa` with a BSA extractor (BSA Browser or FNVEdit). Voice lines are `.ogg` files under `sound/voice/falloutnv.esm/<voice type>/`. Find Primm Slim's folder (its name should contain `primm`; if not, look up his voice type in FNVEdit);
+   - open `Data/Fallout - Voices1.bsa` with a BSA extractor (BSA Browser or FNVEdit). Voice lines are `.ogg` files under `sound/voice/falloutnv.esm/<voice type>/`. Primm Slim's lines are in the `robotprotectron` folder, in files with `primmslim` in the name);
    - extract a few lines, then convert and join them: `ffmpeg -i a.ogg -i b.ogg -i c.ogg -filter_complex concat=n=3:v=0:a=1 -ac 1 -ar 24000 voice/primm_slim.wav`.
 
    Pick lines without music or effects. The robot filter is added by Bruh (`VOICE_ROBOT_FILTER`), so if the sample is already very metallic, set `VOICE_ROBOT_FILTER=` (empty).
