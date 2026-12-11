@@ -67,6 +67,8 @@ def brain_settings() -> BrainSettings:
         ambient_max_per_window=cfg["VOICE_AMBIENT_MAX_PER_10MIN"],
         ambient_window=600,
         max_reply_chars=cfg["VOICE_MAX_REPLY_CHARS"],
+        reply_sounds=cfg["VOICE_REPLY_SOUNDS"],
+        reply_sound_cooldown=max(0, cfg["VOICE_REPLY_SOUND_COOLDOWN"]),
     )
     if words:
         s.wake_words = words

@@ -334,6 +334,11 @@ VOICE_AMBIENT_MAX_PER_10MIN=4
 # Longest spoken reply, in characters
 VOICE_MAX_REPLY_CHARS=300
 
+# Let Bruh add a sound effect from the sounds folder to a spoken reply ([SOUND:name] from the LLM),
+# and the least seconds between two such sounds. Independent of the random sounds above.
+VOICE_REPLY_SOUNDS=true
+VOICE_REPLY_SOUND_COOLDOWN=180
+
 # If someone starts talking while Bruh speaks, skip the rest of his reply after the current sentence
 VOICE_STOP_WHEN_INTERRUPTED=true
 

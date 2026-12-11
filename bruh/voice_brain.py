@@ -36,6 +36,8 @@ class BrainSettings:
     stale_after: int = 3                # drop an ambient reply if this many new lines came in meanwhile
     max_reply_chars: int = 300
     wait_for_silence: float = 4.0       # max seconds to wait for people to stop talking before speaking
+    reply_sounds: bool = True           # let the LLM add a [SOUND:name] to its replies
+    reply_sound_cooldown: float = 180.0 # after such a sound, no new one for this many seconds
 
 
 @dataclass
@@ -160,6 +162,7 @@ class VoiceBrain:
         self.ambient_times: deque[float] = deque()
         self.busy = False                   # set by VoiceSession while an answer is prepared or spoken
         self.last_activity = -1e9           # last time a human said something
+        self.last_sound_at = -1e9           # last time a reply came with a sound effect
 
     # --- input ---------------------------------------------------------
 
@@ -225,11 +228,16 @@ class VoiceBrain:
         parts = [self.extra_prompt.strip()] if self.extra_prompt.strip() else []
         if humans:
             parts.append("People in the voice channel right now: " + ", ".join(humans) + ".")
-        if self.sounds:
+        if self._sounds_allowed():
             sample = random.sample(self.sounds, min(25, len(self.sounds)))
-            parts.append("You may add ONE sound effect by writing [SOUND:name] using one of: "
-                         + ", ".join(sample) + ". Write [LEAVE] if you want to leave the voice channel.")
+            parts.append("Rarely, only when it really lands as a joke, you may add ONE sound effect by writing "
+                         "[SOUND:name] using one of: " + ", ".join(sample) + ". Most replies have no sound.")
+        parts.append("Write [LEAVE] if you want to leave the voice channel.")
         return "\n\n".join(parts)
+
+    def _sounds_allowed(self) -> bool:
+        return (bool(self.sounds) and self.s.reply_sounds
+                and self.clock() - self.last_sound_at >= self.s.reply_sound_cooldown)
 
     async def think(self, humans: list[str], ambient: bool = False) -> Reply | None:
         """Ask the LLM for a reply to the pending direct calls (or an ambient interjection)."""
@@ -255,8 +263,14 @@ class VoiceBrain:
                 prompt = f"(Several people talked to you at once, answer them all in one go.) {prompt}"
             self.last_addressee = calls[-1].speaker_id
 
+        sounds_allowed = self._sounds_allowed()
         raw = await self.llm(prompt, who, history, self._system_extra(humans))
         reply = parse_reply(raw or "", self.sounds, self.s.max_reply_chars)
+        if reply.sounds:
+            if sounds_allowed:
+                self.last_sound_at = self.clock()
+            else:
+                reply.sounds = []  # the LLM added one anyway (it can still see older ones in the history)
         if ambient:
             if self.heard - heard_at_start >= self.s.stale_after or self.pending_direct:
                 return None  # conversation moved on, or someone called us directly meanwhile
