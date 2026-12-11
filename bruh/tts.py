@@ -133,8 +133,16 @@ class TextToSpeech:
             import torch
             from qwen_tts import Qwen3TTSModel  # optional dependency (pip install qwen-tts)
             device = self._device(cfg["VOICE_TTS_DEVICE"])
-            kwargs = {"device_map": "cuda:0" if device == "cuda" else device,
-                      "dtype": torch.bfloat16 if device == "cuda" else torch.float32}
+            if device == "cuda":
+                # bf16 needs an Ampere+ GPU (RTX 30xx and newer). Older cards (RTX 20xx): the 1.7B model runs
+                # in fp16; the 0.6B one overflows in fp16 (CUDA assert while sampling), but is small enough for fp32.
+                if torch.cuda.is_bf16_supported(including_emulation=False):
+                    dtype = torch.bfloat16
+                else:
+                    dtype = torch.float32 if "0.6B" in self.model_name else torch.float16
+            else:
+                dtype = torch.float32
+            kwargs = {"device_map": "cuda:0" if device == "cuda" else device, "dtype": dtype}
             try:
                 import flash_attn  # noqa: F401
                 if device == "cuda":
