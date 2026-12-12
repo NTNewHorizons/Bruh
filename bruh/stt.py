@@ -52,8 +52,9 @@ class SpeechToText:
         self.model_name = cfg["VOICE_STT_MODEL"].strip() or model
         self.key = cfg["VOICE_STT_API_KEY"]
         self.language = cfg["VOICE_STT_LANGUAGE"].strip() or None
-        # Biases Whisper towards spelling the bot's name right (helps the wake word).
-        self.prompt = cfg["VOICE_STT_PROMPT"].strip() or "Брух, Bruh, бот в дискорде. Разговор друзей."
+        # Biases Whisper towards spelling the bot's name right (helps the wake word). Kept to bare
+        # names: a full sentence in one language pushes the language detection towards it.
+        self.prompt = cfg["VOICE_STT_PROMPT"].strip() or "Bruh, Брух."
         # One worker: the local model is big and not meant to be used from several threads at once.
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stt")
         self.model = None

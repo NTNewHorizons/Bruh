@@ -369,8 +369,9 @@ VOICE_STT_URL=
 VOICE_STT_DEVICE=auto
 # Local only. Empty = int8 on CPU, best available on GPU
 VOICE_STT_COMPUTE_TYPE=
-# Language code (ru, en, ...). Empty = detect per phrase (slower, less accurate)
-VOICE_STT_LANGUAGE=ru
+# Language code (ru, en, ...) if everyone speaks one language: a bit faster and more accurate.
+# Empty = detect it for every phrase, so people can speak any language
+VOICE_STT_LANGUAGE=
 # Hint text for Whisper: names and words it should expect. Empty = built-in hint with Bruh's name
 VOICE_STT_PROMPT=
 
@@ -386,7 +387,8 @@ VOICE_STT_PROMPT=
 #   fish_audio    - VOICE_TTS_VOICE = voice model ID (reference_id)
 #   openai        - no cloning. VOICE_TTS_VOICE = onyx, ash, ...
 #   openai_compat - any server with the OpenAI speech API at VOICE_TTS_URL (VOICE_TTS_VOICE = its voice name)
-#   edge          - Microsoft Edge voices, free, no key, no cloning. VOICE_TTS_VOICE = ru-RU-DmitryNeural, ...
+#   edge          - Microsoft Edge voices, free, no key, no cloning. VOICE_TTS_VOICE = en-US-AndrewMultilingualNeural (default,
+#                   reads any language), ru-RU-DmitryNeural (Russian only), ...
 VOICE_TTS_PROVIDER=qwen3
 # Empty = provider default
 VOICE_TTS_MODEL=
@@ -396,7 +398,8 @@ VOICE_TTS_URL=
 VOICE_TTS_REFERENCE=voice/primm_slim.wav
 # What is said in the sample, word for word (qwen3). Makes the clone much closer. Empty = timbre only
 VOICE_TTS_REFERENCE_TEXT=
-VOICE_TTS_LANGUAGE=ru
+# Language code (ru, en, ...) the voice reads in. Empty = guess it from each line (Cyrillic = ru, else en)
+VOICE_TTS_LANGUAGE=
 # Local only: auto / cpu / cuda
 VOICE_TTS_DEVICE=auto
 # Every spoken line is cached here, so repeats are instant

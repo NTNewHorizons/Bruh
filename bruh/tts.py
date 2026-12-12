@@ -18,7 +18,7 @@ VOICE_TTS_PROVIDER, API (key in .env as VOICE_TTS_API_KEY):
   openai_compat - any server with the OpenAI /v1/audio/speech API at VOICE_TTS_URL
                   (Chatterbox-TTS-Server, Kokoro-FastAPI, speaches... local or remote).
   edge          - Microsoft Edge read-aloud voices (pip install edge-tts). Free, no key, no cloning:
-                  VOICE_TTS_VOICE = ru-RU-DmitryNeural etc.
+                  VOICE_TTS_VOICE = en-US-AndrewMultilingualNeural (any language), ru-RU-DmitryNeural...
 Every result is cached on disk by text, so repeated lines cost nothing (and no API calls).
 """
 import asyncio
@@ -49,7 +49,7 @@ API_PRESETS = {
     "fish_audio": ("https://api.fish.audio", "", "", "mp3"),
     "openai": ("https://api.openai.com", "gpt-4o-mini-tts", "onyx", "wav"),
     "openai_compat": ("http://localhost:8004", "tts-1", "default", "wav"),
-    "edge": ("", "", "ru-RU-DmitryNeural", "mp3"),
+    "edge": ("", "", "en-US-AndrewMultilingualNeural", "mp3"),
 }
 LOCAL_MODELS = {"qwen3": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
                 "xtts": "tts_models/multilingual/multi-dataset/xtts_v2", "piper": ""}
@@ -85,7 +85,8 @@ class TextToSpeech:
         self.model_name = cfg["VOICE_TTS_MODEL"].strip() or LOCAL_MODELS.get(self.provider) or model
         self.voice = cfg["VOICE_TTS_VOICE"].strip() or voice
         self.key = cfg["VOICE_TTS_API_KEY"]
-        self.language = (cfg["VOICE_TTS_LANGUAGE"].strip() or "ru").lower()
+        # Empty = guess from each line's text, so the bot can answer in whatever language it was spoken to.
+        self.language = cfg["VOICE_TTS_LANGUAGE"].strip().lower()
         self.reference = self._path(cfg["VOICE_TTS_REFERENCE"])
         self.reference_text = cfg["VOICE_TTS_REFERENCE_TEXT"].strip()
         self.cache = BOT_DIR / cfg["VOICE_TTS_CACHE_FOLDER"]
@@ -112,6 +113,14 @@ class TextToSpeech:
         key = "|".join((self.provider, self.model_name, self.voice, str(self.reference or ""),
                         self.reference_text, self.language, text))
         return self.cache / f"{hashlib.sha1(key.encode()).hexdigest()[:20]}.{self.ext}"
+
+    def _language_of(self, text: str) -> str:
+        """The configured language, or a guess from the line's alphabet: Cyrillic -> ru, else en."""
+        if self.language:
+            return self.language
+        cyrillic = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+        latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+        return "ru" if cyrillic >= latin else "en"
 
     def _need_reference(self):
         if not self.reference or not self.reference.exists():
@@ -165,7 +174,7 @@ class TextToSpeech:
     def _qwen3(self, text: str, out: pathlib.Path):
         model = self._load_qwen3()
         wavs, rate = model.generate_voice_clone(
-            text=text, language=QWEN_LANGUAGES.get(self.language, "Auto"), voice_clone_prompt=self.clone_prompt)
+            text=text, language=QWEN_LANGUAGES.get(self._language_of(text), "Auto"), voice_clone_prompt=self.clone_prompt)
         write_wav(out, wavs[0], rate)
 
     # --- local: XTTS ---------------------------------------------------------
@@ -184,7 +193,7 @@ class TextToSpeech:
     def _xtts(self, text: str, out: pathlib.Path):
         self._need_reference()
         self._load_xtts().tts_to_file(text=text, speaker_wav=str(self.reference),
-                                      language=self.language, file_path=str(out))
+                                      language=self._language_of(text), file_path=str(out))
 
     # --- local: Piper --------------------------------------------------------
 
@@ -228,7 +237,7 @@ class TextToSpeech:
             elif p == "qwen_api":
                 payload = {"model": self.model_name, "input": {
                     "text": text, "voice": self.voice,
-                    "language_type": QWEN_LANGUAGES.get(self.language, "Auto")}}
+                    "language_type": QWEN_LANGUAGES.get(self._language_of(text), "Auto")}}
                 raw = await self._post(session, f"{self.url}/api/v1/services/aigc/multimodal-generation/generation",
                                        payload, bearer)
                 import json
