@@ -5,6 +5,7 @@ since March 2026; discord.py 2.7 + davey handle it for sending, and ListenSink b
 it receives with the same DAVE session before decoding it.
 """
 import asyncio
+import logging
 import random
 import threading
 import time
@@ -17,6 +18,11 @@ from .llm import query_llm
 from .tts import robot_filter
 from .vad import Endpointer, Vad, Utterance as AudioUtterance, discord_pcm_to_16k
 from .voice_brain import BrainSettings, Reply, VoiceBrain, split_sentences
+
+# voice_recv logs every RTCP sender report Discord sends (about once a second) and every new
+# gateway field it does not know yet ("WS payload has extra keys") at INFO. Both are harmless.
+for _name in ("discord.ext.voice_recv.reader", "discord.ext.voice_recv.gateway"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 if TYPE_CHECKING:
     from .voice import VoiceManager
