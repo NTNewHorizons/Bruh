@@ -518,7 +518,7 @@ async def handle_honeypot(message: discord.Message) -> bool:
 
 
 async def handle_text_command(message: discord.Message) -> bool:
-    """<prefix><name> sends the contents of COMMANDS_FOLDER/<name>.txt, if that file exists."""
+    """<prefix><name> sends COMMANDS_FOLDER/<name>.txt, or <name>.png/.jpg/.jpeg/.gif/.webp as an image."""
     prefix = cfg["COMMAND_PREFIX"]
     if not message.content.startswith(prefix):
         return False
@@ -526,15 +526,25 @@ async def handle_text_command(message: discord.Message) -> bool:
     if not words:
         return False
     name = words[0].lower()
-    path = BOT_DIR / cfg["COMMANDS_FOLDER"] / f"{name}.txt"
-    if not path.is_file():
+    if not re.fullmatch(r"[a-z0-9_-]+", name):
+        return False
+
+    folder = BOT_DIR / cfg["COMMANDS_FOLDER"]
+    text_path = folder / f"{name}.txt"
+    image_path = next((p for ext in (".png", ".jpg", ".jpeg", ".gif", ".webp")
+                       if (p := folder / f"{name}{ext}").is_file()), None)
+
+    if not text_path.is_file() and image_path is None:
         return False
 
     try:
-        content = path.read_text(encoding="utf-8").strip()
-        if content:
-            await message.channel.send(content)
-            log("info", f"[CMD] {channel_label(message.channel)} | {format_user_identity(message)} used {prefix}{name}")
+        if text_path.is_file():
+            content = text_path.read_text(encoding="utf-8").strip()
+            if content:
+                await message.channel.send(content)
+        else:
+            await message.channel.send(file=discord.File(image_path))
+        log("info", f"[CMD] {channel_label(message.channel)} | {format_user_identity(message)} used {prefix}{name}")
     except Exception as e:
         log("error", f"[CMD] Failed to send {prefix}{name}: {e}")
     return True
