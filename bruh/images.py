@@ -1,7 +1,7 @@
 """Image generation: demotivational posters and 'Make it a Quote' cards."""
 import io
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 FONT_CANDIDATES = {
     "serif-bold": ["/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
@@ -88,6 +88,25 @@ def build_demotivator(photo: Image.Image, title: str, subtitle: str = "") -> byt
     if sub_lines:
         draw_centered_lines(draw, sub_lines, sub_font, width / 2, y + 10, sub_lh, (180, 180, 180))
     return to_png(canvas)
+
+
+def build_sheet(items: list[list[Image.Image]], columns: int, cell: tuple[int, int]) -> bytes:
+    """Pictures in a numbered grid, for describing many of them with one vision request.
+    An item can have several frames, they are drawn side by side in its cell."""
+    label, gap = 22, 8
+    width, height = cell
+    rows = -(-len(items) // columns)
+    sheet = Image.new("RGB", (columns * (width + gap), rows * (height + label + gap)), (49, 51, 56))
+    draw, font = ImageDraw.Draw(sheet), load_font("sans", 18)
+    for i, frames in enumerate(items):
+        x, y = i % columns * (width + gap) + gap // 2, i // columns * (height + label + gap) + gap // 2
+        draw.text((x, y), str(i + 1), font=font, fill="white")
+        part = width // len(frames)
+        for frame in frames:
+            frame = ImageOps.contain(frame, (part - 2, height))
+            sheet.paste(frame, (x + (part - frame.width) // 2, y + label), frame)
+            x += part
+    return to_png(sheet)
 
 
 def build_quote(avatar: Image.Image, text: str, display_name: str, username: str, watermark: str) -> bytes:

@@ -10,6 +10,8 @@ import io
 import random
 import re
 import traceback
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, time as dtime, timedelta, timezone
 
 import aiohttp
@@ -21,10 +23,11 @@ from PIL import Image
 from bruh.config import BOT_DIR, GUILD, cfg, channel_label, clip, log
 from bruh.crowdin import ROLE_TIERS, crowdin, crowdin_links, earned_role_ids, next_tier, verify as crowdin_verify
 from bruh.images import build_demotivator, build_quote
-from bruh.llm import (ask_llm, collect_message_images, fetch_channel_context, llm_status_request,
-                      resolve_mentions)
+from bruh.llm import (ask_llm, collect_message_images, describe_attachments, fetch_channel_context,
+                      is_pass, llm_status_request, replied_message, reply_note, resolve_mentions, split_messages)
+from bruh.media import Toolbox, media_book, render_emojis
 from bruh.storage import MONTHS, BirthdayStore, birthdays, msgs
-from bruh.voice import VoiceManager, split_join
+from bruh.voice import VoiceManager, is_voice_invite, split_join
 
 # ============================================================
 # SMALL HELPERS
@@ -49,15 +52,48 @@ def parse_id_list(raw: str) -> list[int]:
     return [int(part) for part in (p.strip() for p in raw.split(",")) if part.isdigit()]
 
 
-async def bot_reply(message: discord.Message, text: str):
+async def bot_reply(message: discord.Message, content: str | None = None, **kwargs):
     """Reply to a message (or just send, if ENABLE_REPLY_TO_MESSAGE is off). Ignores missing perms."""
     try:
         if cfg["ENABLE_REPLY_TO_MESSAGE"]:
-            await message.reply(text, mention_author=False)
+            # Still gets sent if the message was deleted meanwhile.
+            await message.channel.send(content, reference=message.to_reference(fail_if_not_exists=False),
+                                       mention_author=False, **kwargs)
         else:
-            await message.channel.send(text)
+            await message.channel.send(content, **kwargs)
     except discord.Forbidden:
         pass
+
+
+# channel_id -> lock, so two answers in one channel don't get mixed together
+send_locks: dict[int, asyncio.Lock] = {}
+
+
+async def send_llm_text(channel: discord.abc.Messageable, text: str, reply_to: discord.Message | None = None,
+                        tools: Toolbox | None = None):
+    """Send an LLM answer as one or more messages, pausing to "type" each next one. Gifs and stickers go last."""
+    guild = getattr(channel, "guild", None)
+    text, extras = (tools or Toolbox(channel)).take(text)
+    parts = [p for part in split_messages(text, cfg["LLM_MAX_MESSAGES"]) if (p := render_emojis(part, guild))]
+    outgoing = [{"content": clip(part)} for part in parts] + extras
+    if not outgoing:
+        raise ValueError("Nothing left to send after clean-up")
+
+    no_mass_pings = discord.AllowedMentions(everyone=False, roles=False, replied_user=False)
+    async with send_locks.setdefault(channel.id, asyncio.Lock()):
+        for i, message in enumerate(outgoing):
+            if i and cfg["LLM_TYPING_SPEED"] > 0:
+                length = len(message["content"]) if i < len(parts) else 15
+                pause = min(5.0, 0.6 + length / cfg["LLM_TYPING_SPEED"]) * random.uniform(0.8, 1.2)
+                if cfg["LLM_TYPING_INDICATOR"]:
+                    async with channel.typing():
+                        await asyncio.sleep(pause)
+                else:
+                    await asyncio.sleep(pause)
+            if i == 0 and reply_to:
+                await bot_reply(reply_to, allowed_mentions=no_mass_pings, **message)
+            else:
+                await channel.send(allowed_mentions=no_mass_pings, **message)
 
 
 async def reply_random_mention_msg(message: discord.Message, tag: str):
@@ -118,129 +154,225 @@ bot = BruhBot(command_prefix=cfg["COMMAND_PREFIX"], intents=intents)
 # MENTIONS, ATTENTION WINDOW & DEBOUNCE
 # ============================================================
 
-# channel_id -> when the bot stops listening without a new @mention
-attention_windows: dict[int, datetime] = {}
-# channel_id -> pending debounced reply
-debounce_tasks: dict[int, asyncio.Task] = {}
+@dataclass
+class Listener:
+    """Somebody Bruh is in a conversation with: he follows them without a new @mention."""
+    expires: datetime
+    passes: int = 0  # messages in a row that turned out not to be for him
 
 
-def in_attention_window(message: discord.Message) -> bool:
-    """True if the bot is still 'listening' in this channel and the message isn't a
-    reply to someone else."""
-    expires = attention_windows.get(message.channel.id)
-    if not expires:
-        return False
-    if expires <= discord.utils.utcnow():
-        del attention_windows[message.channel.id]
-        return False
-    ref = message.reference.resolved if message.reference else None
-    return not (isinstance(ref, discord.Message) and ref.author.id != bot.user.id)
+@dataclass
+class Burst:
+    """Messages one person sent in a row, answered together once they stop."""
+    messages: list[discord.Message]
+    direct: bool
+    task: asyncio.Task | None = None
 
 
-def open_attention_window(message: discord.Message):
+# channel_id -> user_id -> Listener
+attention: dict[int, dict[int, Listener]] = {}
+# channel_id -> authors of the latest messages, Bruh included
+recent_authors: dict[int, deque[discord.abc.User]] = {}
+# (channel_id, user_id) -> messages waiting for LLM_DEBOUNCE_SECONDS
+bursts: dict[tuple[int, int], Burst] = {}
+
+MAX_VOICES_BETWEEN = 3  # after this many messages of others, the talk has moved on from Bruh
+MAX_PASSES = 2          # stop following somebody after this many messages that weren't for Bruh
+
+# "bruh, ..." or "..., bruh". Just "bruh" in a sentence is slang; the Russian spelling is a name anywhere.
+CALLED_BY_NAME_RE = re.compile(r"^\W*bruh\s*,|,\s*bruh\W*$|\bбрух(?:а|у|ом|е)?\b", re.IGNORECASE)
+
+
+def voices_since_bruh(message: discord.Message) -> int:
+    """How many messages other people wrote between Bruh's last message and this one."""
+    count = 0
+    for author in reversed(recent_authors.get(message.channel.id, ())):
+        if author.id == bot.user.id:
+            break
+        count += not author.bot and author.id != message.author.id
+    return count
+
+
+def calls_somebody_else(message: discord.Message) -> bool:
+    """Does the message start with the name of another person in the chat ("jingle, i tried it")?"""
+    first_word = re.match(r"\W*(\w{3,})", message.content)
+    names = {re.split(r"\W+", name.lower())[0] for author in recent_authors.get(message.channel.id, ())
+             if author.id not in (bot.user.id, message.author.id) for name in (author.display_name, author.name)}
+    return bool(first_word) and first_word.group(1).lower() in names
+
+
+def how_addressed(message: discord.Message) -> str | None:
+    """MENTION / REPLY: surely meant for Bruh. WINDOW: maybe, the LLM decides. None: not for him."""
+    if bot.user.mentioned_in(message):
+        return "MENTION"
+    if not cfg["ENABLE_ATTENTION_WINDOW"] or message.author.bot:
+        return None
+
+    now = discord.utils.utcnow()
+    listeners = {uid: who for uid, who in attention.get(message.channel.id, {}).items() if who.expires > now}
+    attention[message.channel.id] = listeners
+    if not listeners:
+        return None
+
+    ref = replied_message(message)
+    if ref and ref.author == bot.user:
+        return "REPLY"
+    if message.reference or message.mentions:
+        return None  # talking to somebody else
+    if CALLED_BY_NAME_RE.search(message.content):
+        return "WINDOW"
+    if (message.author.id not in listeners or calls_somebody_else(message)
+            or voices_since_bruh(message) >= MAX_VOICES_BETWEEN):
+        return None
+    return "WINDOW"
+
+
+def follow(message: discord.Message):
+    """Keep listening to this person in this channel for ATTENTION_WINDOW_SECONDS."""
     seconds = cfg["ATTENTION_WINDOW_SECONDS"]
-    if seconds > 0:
-        attention_windows[message.channel.id] = discord.utils.utcnow() + timedelta(seconds=seconds)
-        log("info", f"[ATTENTION] Window opened in {channel_label(message.channel)} "
-                    f"by {message.author} | expires in {seconds}s")
+    if cfg["ENABLE_ATTENTION_WINDOW"] and seconds > 0 and not message.author.bot:
+        attention.setdefault(message.channel.id, {})[message.author.id] = Listener(
+            discord.utils.utcnow() + timedelta(seconds=seconds))
+        # His turn starts now, even if the answer takes a while: don't count what was written before.
+        recent_authors.setdefault(message.channel.id, deque(maxlen=30)).append(bot.user)
+        log("info", f"[ATTENTION] Following {message.author} in {channel_label(message.channel)} for {seconds}s")
 
 
-def schedule_debounced_reply(message: discord.Message, source: str):
-    """Wait LLM_DEBOUNCE_SECONDS for the user to stop typing, then answer their latest message."""
-    channel_id = message.channel.id
-    pending = debounce_tasks.get(channel_id)
-    if pending and not pending.done():
-        pending.cancel()
+def note_pass(message: discord.Message):
+    """The message wasn't for Bruh: lose interest in this person after a few of those."""
+    listeners = attention.get(message.channel.id, {})
+    who = listeners.get(message.author.id)
+    if who:
+        who.passes += 1
+        if who.passes >= MAX_PASSES:
+            del listeners[message.author.id]
+    log("info", f"[WINDOW-PASS] {channel_label(message.channel)} | {message.author}: not for Bruh")
+
+
+def schedule_debounced_reply(message: discord.Message, direct: bool):
+    """Wait LLM_DEBOUNCE_SECONDS for the person to stop typing, then answer all they wrote at once."""
+    key = (message.channel.id, message.author.id)
+    burst = bursts.setdefault(key, Burst([], False))
+    if burst.task:
+        burst.task.cancel()
+    burst.messages.append(message)
+    burst.direct |= direct
 
     async def fire():
         await asyncio.sleep(max(0, cfg["LLM_DEBOUNCE_SECONDS"]))
-        debounce_tasks.pop(channel_id, None)
-        await respond_to_mention(message, source)
+        del bursts[key]
+        await respond_to_mention(burst.messages, burst.direct)
 
-    debounce_tasks[channel_id] = asyncio.create_task(fire())
+    burst.task = asyncio.create_task(fire())
 
 
 async def handle_addressed_message(message: discord.Message):
     """Respond when the bot is @mentioned, or spoken to inside an open attention window."""
-    mentioned = bot.user.mentioned_in(message)
-    window_mode = cfg["ENABLE_ATTENTION_WINDOW"]
-    if not mentioned and not (window_mode and in_attention_window(message)):
+    source = how_addressed(message)
+    if source is None:
         return
-
-    source = "MENTION" if mentioned else "WINDOW"
     where, who = channel_label(message.channel), format_user_identity(message)
 
-    if mentioned and not get_mention_text(message):
+    if source == "MENTION" and not get_mention_text(message):
         log("info", f"[{source}-EMPTY] {where} | {who} pinged with no text")
         await reply_random_mention_msg(message, f"{source}-EMPTY-REPLY")
         return
 
     log("info", f"[{source}] {where} | {who} said: {message.content!r}")
-    if window_mode:
-        open_attention_window(message)
-        schedule_debounced_reply(message, source)
+    direct = source != "WINDOW"
+    if direct:
+        follow(message)
+    if cfg["ENABLE_ATTENTION_WINDOW"]:
+        schedule_debounced_reply(message, direct)
     else:
-        await respond_to_mention(message, source)
+        await respond_to_mention([message], direct)
 
 
-async def respond_to_mention(message: discord.Message, source: str):
+async def respond_to_mention(messages: list[discord.Message], direct: bool):
     if not cfg["ENABLE_LLM"]:
-        await reply_random_mention_msg(message, f"{source}-REPLY")
+        await reply_random_mention_msg(messages[-1], "MENTION-REPLY" if direct else "WINDOW-REPLY")
     elif cfg["LLM_PERCENTAGE"] and random.randint(1, 100) > cfg["LLM_PERCENTAGE_VALUE"]:
-        await reply_random_mention_msg(message, "LLM-PCT-SKIP")
+        if direct:
+            await reply_random_mention_msg(messages[-1], "LLM-PCT-SKIP")
     else:
-        await handle_llm_mention(message)
+        await handle_llm_mention(messages, direct)
 
 
-def voice_capability_prompt(message: discord.Message, voice_channel) -> str:
-    if voice_manager is None or message.guild is None:
-        return ""
+def voice_invite_prompt(message: discord.Message, voice_channel) -> tuple[bool, str]:
+    """(may Bruh join voice now?, what to tell the LLM about it). Voice is only brought up when the
+    message sounds like an invite: small models join on every chance they are given."""
+    if voice_manager is None or message.guild is None or not is_voice_invite(message.content):
+        return False, ""
+    who = message.author.display_name
     if voice_channel is None:
-        return ("[VOICE CAPABILITY] You can join voice channels if invited, "
-                "but this user is not currently in one.")
-    return (
-        f"[VOICE CAPABILITY] {message.author.display_name} is currently in voice channel "
-        f"#{voice_channel.name}. You CAN join them if you want to — it's one of your abilities. "
-        "If you decide to join, start your ENTIRE reply with the single word JOIN "
-        "(uppercase, on its own at the start), then write your normal response after it. "
-        "Only do this if joining genuinely fits the vibe of the conversation. "
-        "If you're not joining, respond completely normally — do NOT mention JOIN at all."
-    )
+        return False, (f"VOICE: if {who} is asking you to join voice, you can't yet: they are not in a voice "
+                       "channel themselves. Tell them to get in one first.")
+    current = voice_manager.clients.get(message.guild.id)
+    if current and current.is_connected() and current.channel == voice_channel:
+        return False, f"VOICE: you are already in the voice channel #{voice_channel.name} with {who}."
+    return True, (f"VOICE: {who} is in the voice channel #{voice_channel.name}. If their newest message asks you "
+                  "to come there, start your answer with [JOIN] and then write your message. "
+                  "If they are just talking about voice or anything else, answer normally without [JOIN].")
 
 
-async def handle_llm_mention(message: discord.Message):
+# (channel_id, user_id) -> id of their latest message to Bruh, so retries don't pile up
+newest_question: dict[tuple[int, int], int] = {}
+
+
+async def handle_llm_mention(messages: list[discord.Message], direct: bool):
+    """Answer one person's message(s). Not `direct`: it may be meant for somebody else, then stay silent."""
+    message = messages[-1]
     who = format_user_identity(message)
-    prompt = resolve_mentions(get_mention_text(message) or message.content, message.guild)
-
-    images = await collect_message_images(message) if cfg["ENABLE_LLM_VISION"] else []
+    lines, images = [], []
+    for msg in messages:
+        text = resolve_mentions(get_mention_text(msg), msg.guild)
+        lines.append(f"{reply_note(msg, bot.user)}{text} {describe_attachments(msg)}".strip())
+        if cfg["ENABLE_LLM_VISION"]:
+            images += await collect_message_images(msg)
+    prompt = "\n".join(line for line in lines if line)
     if images:
-        prompt = f"[The user sent {len(images)} image(s). Describe and respond to them.]\n{prompt}"
+        prompt += f" (You can see {len(images)} image(s) here, react to what is on them.)"
 
     author_voice = getattr(message.author, "voice", None)
     voice_channel = author_voice.channel if author_voice else None
+    invited, voice_note = voice_invite_prompt(message, voice_channel)
+    about_author = f"{message.author.display_name}'s username is {message.author.name}."
+    asked_by = (message.channel.id, message.author.id)
+    newest_question[asked_by] = message.id
 
     try:
-        history = await fetch_channel_context(message.channel, bot.user, before=message)
-        response = await ask_llm(message.channel, prompt, who, history,
-                                 voice_capability_prompt(message, voice_channel), images)
-        if not response:
+        tools = Toolbox(message.channel, prompt)
+        history = await fetch_channel_context(message.channel, bot.user, before=message,
+                                              skip={msg.id for msg in messages})
+        response = await ask_llm(message.channel, prompt, message.author.display_name, history,
+                                 f"{tools.prompt()}\n\n{about_author}\n\n{voice_note}".strip(), images,
+                                 still_needed=lambda: newest_question.get(asked_by) == message.id,
+                                 may_pass=not direct, tool=tools.search)
+        if not response and newest_question.get(asked_by) != message.id:
+            return  # they wrote something newer while this one was failing; that one gets the answer
+        if not direct:
+            if not response or is_pass(response):
+                note_pass(message)
+                return
+            follow(message)
+        wants_join, text = split_join(response or "", invited)
+        if not text and not wants_join:
             raise ValueError("Empty response from LLM")
 
-        wants_join, text = split_join(response)
-        if wants_join and voice_manager and voice_channel and message.guild:
+        if text:
+            await send_llm_text(message.channel, text, reply_to=message, tools=tools)
+            log("info", f"[LLM-REPLY] BOT - {message.author} | {text!r}")
+        if wants_join:
             log("info", f"[VOICE] LLM accepted voice invite from {who} → #{voice_channel.name}")
-            if not await voice_manager.join(voice_channel, "invited", message.channel, text):
+            if not await voice_manager.join(voice_channel, "invited", message.channel):
                 await message.channel.send("ugh, tried to join but Discord had other plans. typical.")
-            return
 
-        reply = clip(text or "bro get in a voice channel first, i'm not a magician")
-        await bot_reply(message, reply)
-        log("info", f"[LLM-REPLY] BOT - {message.author} | {reply!r}")
-
+    except discord.Forbidden:
+        log("warning", f"[LLM-REPLY] No permission to send in {channel_label(message.channel)}")
     except Exception as e:
         print(f"❌ LLM mention handler error: {e}")
         log("warning", f"[LLM-ERROR] {who} | {e}")
-        if cfg["LLM_FALLBACK_ON_ERROR"]:
+        if cfg["LLM_FALLBACK_ON_ERROR"] and direct:
             fallback = cfg["LLM_FALLBACK_MSG"].strip() or (random.choice(msgs.mention) if msgs.mention else "")
             if fallback:
                 await bot_reply(message, fallback)
@@ -274,6 +406,8 @@ class SuggestionView(discord.ui.View):
         if not await self._authorized(interaction):
             return
         added = [name for name in lists if msgs.add(self.content, name)]
+        if added:
+            sync_media()
         if len(added) == len(lists):
             note = "✅ Added to both lists!" if len(lists) > 1 else f"✅ Added to {lists[0]} list!"
         elif not added:
@@ -392,14 +526,20 @@ async def shitpost_loop():
     try:
         if pick == "llm":
             history = await fetch_channel_context(channel, bot.user)
-            text = await ask_llm(channel, SHITPOST_TRIGGER, "Bruh", history, cfg["SHITPOST_LLM_EXTRA_PROMPT"].strip())
+            tools = Toolbox(channel)
+            text = await ask_llm(channel, SHITPOST_TRIGGER, "", history,
+                                 f"{tools.prompt()}\n\n{cfg['SHITPOST_LLM_EXTRA_PROMPT']}".strip(),
+                                 tool=tools.search)
             if not text and (msgs.default or msgs.mention):
                 text, pick = random.choice(msgs.default + msgs.mention), "llm-fallback"
         else:
             text = random.choice(getattr(msgs, pick))
 
         if text:
-            await channel.send(clip(text))
+            if pick == "llm":
+                await send_llm_text(channel, text, tools=tools)
+            else:
+                await channel.send(clip(text))
             log("info", f"[SHITPOST/{pick.upper()}] #{channel} | BOT - {text!r}")
             print(f"💩 Shitpost ({pick}) - #{channel}: {text[:80]!r}")
     except discord.Forbidden:
@@ -465,14 +605,47 @@ GREETING_PROMPT_EXTRA = (
 @bot.event
 async def on_ready():
     print(f"✅ {bot.user} is online!")
+    media_book.bot = bot
+    sync_media(delay=5)
+    for guild in bot.guilds:
+        sync_media(guild, delay=5)
+
+
+background_tasks: set[asyncio.Task] = set()  # asyncio itself keeps only weak references
+
+
+def sync_media(guild: discord.Guild | None = None, delay: float = 60):
+    """Update what Bruh knows about a server's emojis and stickers, or (without `guild`) his message pools."""
+    if cfg["ENABLE_LLM"] and (cfg["ENABLE_LLM_EMOJIS"] or cfg["ENABLE_LLM_MEDIA"]):
+        task = asyncio.create_task(media_book.sync(guild, delay), name=f"media-sync-{guild}")
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
+
+
+@bot.event
+async def on_guild_emojis_update(guild: discord.Guild, before, after):
+    sync_media(guild)
+
+
+@bot.event
+async def on_guild_stickers_update(guild: discord.Guild, before, after):
+    sync_media(guild)
+
+
+@bot.event
+async def on_guild_join(guild: discord.Guild):
+    sync_media(guild)
 
 
 @bot.event
 async def on_message(message: discord.Message):
+    recent_authors.setdefault(message.channel.id, deque(maxlen=30)).append(message.author)
     if message.author == bot.user:
         return
     if await handle_honeypot(message) or await handle_text_command(message):
         return
+    if not message.author.bot:
+        media_book.count_uses(message)
 
     if cfg["ENABLE_AUTO_THREAD"] and message.channel.id == cfg["AUTO_THREAD_CHANNEL_ID"]:
         await auto_thread(message)
@@ -589,15 +762,15 @@ async def greet_new_member(member: discord.Member):
     if cfg["ENABLE_LLM"]:
         prompt = (f"A new member named {member.display_name} ({member.mention}) just joined the server. "
                   "Please write a warm, sincere welcome message!")
-        response = await ask_llm(channel, prompt, "SYSTEM", [], GREETING_PROMPT_EXTRA)
+        response = await ask_llm(channel, prompt, "", [], GREETING_PROMPT_EXTRA)
         if response:
-            text = clip(f"{member.mention} {response}")
+            text = f"{member.mention} {response}"
         elif not cfg["LLM_FALLBACK_ON_ERROR"]:
             log("warning", f"[GREETING] LLM returned nothing for {member}")
             return
 
     try:
-        await channel.send(text)
+        await send_llm_text(channel, text)
         log("info", f"[GREETING] Welcomed {member} ({member.id})")
         print(f"👋 [GREETING] Welcomed {member}")
     except discord.HTTPException as e:
@@ -687,6 +860,7 @@ async def suggest_msg(interaction: discord.Interaction, message: str):
 @admin_only
 async def reload_msgs(interaction: discord.Interaction):
     msgs.load()
+    sync_media(delay=1)
     await interaction.response.send_message(
         f"✅ Reloaded - Default: {len(msgs.default)}, Mention: {len(msgs.mention)}", ephemeral=True)
 
@@ -1194,7 +1368,14 @@ def print_startup_summary():
         "Greeting": on(cfg["ENABLE_GREETING"], f"channel {cfg['GREETING_CHANNEL_ID'] or 'system'}"),
         "LLM": on(cfg["ENABLE_LLM"], llm),
         "Vision": on(cfg["ENABLE_LLM_VISION"], f"max {cfg['LLM_VISION_MAX_MB']} MB/image"),
-        "Context messages": cfg["LLM_CONTEXT_MESSAGES"],
+        "Context messages": f"{cfg['LLM_CONTEXT_MESSAGES']} | max age {cfg['LLM_CONTEXT_MAX_AGE_HOURS'] or 'any'} h",
+        "Messages per answer": f"up to {max(1, cfg['LLM_MAX_MESSAGES'])}",
+        "On LLM failure": (f"retry for {cfg['LLM_RETRY_MAX_MINUTES'] or 'unlimited'} min"
+                           if cfg["LLM_RETRY_UNTIL_SUCCESS"] else on(cfg["LLM_FALLBACK_ON_ERROR"], "fallback message")),
+        "Server emojis": on(cfg["ENABLE_LLM_EMOJIS"], f"up to {cfg['LLM_EMOJI_LIMIT']} per request"),
+        "Gifs and stickers": on(cfg["ENABLE_LLM_MEDIA"], f"cooldown {cfg['LLM_MEDIA_COOLDOWN']}s"),
+        "Media library": (f"{len(media_book.data)} items, "
+                          f"{sum(bool(e['desc']) for e in media_book.data.values())} described"),
         "Logging": on(cfg["ENABLE_LOGGING"], f"{cfg['LOG_DIR']}/{cfg['LOG_FILE']}"),
         "Shitpost": on(cfg["ENABLE_SHITPOST"],
                        f"every {cfg['SHITPOST_INTERVAL_MINUTES']} min - channel {cfg['SHITPOST_CHANNEL_ID']}"),

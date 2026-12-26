@@ -2,43 +2,163 @@
 import asyncio
 import base64
 import re
+import time
+from datetime import timedelta
+from typing import Callable
 
 import aiohttp
 import discord
 
 from .config import OPENAI_COMPATIBLE, cfg, log
+from .voice_brain import PASS_WORD
 
 def resolve_mentions(content: str, guild: discord.Guild | None) -> str:
-    """Replace raw <@id> mentions with <DisplayName> so the LLM can read them."""
+    """Turn raw Discord markup (<@id>, <@&id>, <#id>, <:emoji:id>) into what people see on screen."""
+    content = re.sub(r"<a?(:\w+:)\d+>", r"\1", content)
     if guild is None:
         return content
 
     def replace(match: re.Match) -> str:
-        member = guild.get_member(int(match.group(1)))
-        return f"<{member.display_name}>" if member else match.group(0)
+        kind, target_id = match.group(1), int(match.group(2))
+        if kind == "#":
+            channel = guild.get_channel_or_thread(target_id)
+            return f"#{channel.name}" if channel else match.group(0)
+        target = guild.get_role(target_id) if kind == "@&" else guild.get_member(target_id)
+        return f"@{getattr(target, 'display_name', target.name)}" if target else match.group(0)
 
-    return re.sub(r"<@!?(\d+)>", replace, content)
+    return re.sub(r"<(@&|@!?|#)(\d+)>", replace, content)
 
 
 Images = list[tuple[str, str]]  # [(base64_data, mime_type)]
+
+# How the bot is called in chat, for removing "Bruh: " from the start of replies.
+bot_names = {"Bruh"}
 
 
 def last_user_message(messages: list[dict]) -> dict:
     return next(m for m in reversed(messages) if m["role"] == "user")
 
 
+def merge_turns(history: list[dict]) -> list[dict]:
+    """Join neighbouring messages of the same role: many models only accept user/assistant/user/..."""
+    turns = []
+    for m in history:
+        content = f"{m['name']}: {m['content']}" if m.get("name") else m["content"]
+        if turns and turns[-1]["role"] == m["role"]:
+            turns[-1]["content"] += f"\n{content}"
+        elif turns or m["role"] == "user":  # a chat can't start with the assistant
+            turns.append({"role": m["role"], "content": content})
+    return turns
+
+
+CHAT_RULES = """HOW THE CHAT WORKS:
+- Other people's lines look like "Name: text". Lines without a name are what you said earlier.
+- Answer only the newest message. Everything before it is background: use it if it matters, don't recap it.
+- Don't say the same thing you already said earlier.
+- Write only your own words: no name in front, no time or date, no quotes around it, no lines for other people."""
+
+MULTI_MESSAGE_RULES = """- Every line you write is sent as a separate Discord message. Usually write one line. When a person would \
+hit enter in the middle of a thought, write two or three very short lines instead."""
+
+
+def is_pass(reply: str) -> bool:
+    return bool(re.match(rf"\W*{PASS_WORD}\W*(?:\n|$)", reply))
+
+
 def build_messages(prompt: str, user_identity: str, history: list[dict],
-                   extra_system_prompt: str, channel_name: str) -> list[dict]:
-    system = cfg["LLM_SYSTEM_PROMPT"]
+                   extra_system_prompt: str, channel_name: str, may_pass: bool = False) -> list[dict]:
+    """`user_identity` is who wrote `prompt`; empty means it is an instruction, not somebody's message.
+    `may_pass`: it may not be meant for Bruh at all, then the LLM should answer PASS."""
+    system = [cfg["LLM_SYSTEM_PROMPT"], CHAT_RULES]
+    # What changes between requests goes last, so providers can cache the part before it.
     if extra_system_prompt:
-        system += f"\n\n{extra_system_prompt}"
-    system += "\n\nYou are participating in a group Discord chat. Multiple people may talk to you."
+        system.append(extra_system_prompt)
     if channel_name:
-        system += f"\nYou are currently active in channel: #{channel_name}."
-    system += (f"\nThe person currently addressing you is: {user_identity}"
-               "\nBe aware of what others said, who said it, and when.")
-    return [{"role": "system", "content": system}, *history,
-            {"role": "user", "content": f"[{user_identity}]: {prompt}"}]
+        system.append(f"You are in the Discord channel #{channel_name}. Several people talk there.")
+
+    if user_identity:
+        # Small models follow the end of the prompt best, so the key rules are repeated there.
+        # Without "not Russian" small models drift into Russian because of the chat around the message.
+        is_latin = len(re.findall(r"[a-z]", prompt, re.I)) > len(re.findall(r"[а-яёіїєґ]", prompt, re.I))
+        task = (f"answer {user_identity} with only the text of your message, in the language they used"
+                + (", not in Russian" if is_latin else ""))
+        if may_pass:
+            task = (f"{user_identity} did not tag you. If they are talking to somebody else or to nobody in particular, "
+                    f"there is nothing to answer, or you are not sure, write only {PASS_WORD}. If it is clearly meant for you, {task}")
+        prompt = f"NEWEST MESSAGE:\n{user_identity}: {prompt}\n\n({task[0].upper()}{task[1:]}.)"
+    turns = merge_turns(history)
+    if turns and turns[-1]["role"] == "user":
+        turns[-1]["content"] += f"\n\n{prompt}"
+    else:
+        turns.append({"role": "user", "content": prompt})
+    return [{"role": "system", "content": "\n\n".join(system)}, *turns]
+
+
+# ============================================================
+# CLEANING UP REPLIES
+# ============================================================
+
+_CLOCK = r"\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?(?:\s*(?:utc|gmt|z)\b)?"
+_DATE = r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}"
+_AGO = r"\d+\s*(?:s|sec|seconds?|m|min|minutes?|h|hours?)\s+ago(?:,\s*voice)?"
+_STAMP = rf"(?:{_DATE}[,T\s]*{_CLOCK}|{_CLOCK}|{_DATE}|{_AGO})"
+_BRACKETED = rf"[\[(]\s*{_STAMP}\s*[\])]"
+_LEADING_STAMP_RE = re.compile(rf"^\s*(?:{_BRACKETED}|[-\u2013\u2014]?\s*{_DATE}[,T\s]+{_CLOCK})\s*[-:|\u2013\u2014]*\s*", re.I)
+_TRAILING_STAMP_RE = re.compile(
+    rf"\s*(?:{_BRACKETED}|[-\u2013\u2014|]?\s*{_DATE}[,T\s]+{_CLOCK}|\s[\u2013\u2014]\s*{_CLOCK})\s*$", re.I)
+_BARE_STAMP_RE = re.compile(rf"^\s*{_CLOCK}\s*[-|\u2013\u2014]?\s*", re.I)
+
+# Notes that only the history has, small models copy them: (replying to ...), (gif: ...), (sent a sticker: ...)
+_NOTE_RE = re.compile(r'\(replying to (?:[^"]*"[^"]*"|[^)"]*)\)\s*|\s*\((?:gif: |sent (?:an?|\d+) )[^)]*\)', re.I)
+
+
+def _name_prefix(names) -> re.Pattern:
+    options = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True) if n)
+    return re.compile(rf"^\s*\**[\[<]?(?:{options})[\]>]?\**\s*(?:\([^)]*\)\s*)?:\**\s*", re.I)
+
+
+def clean_reply(text: str, names=()) -> str:
+    """Remove what weaker models add no matter what the prompt says: reasoning, timestamps,
+    "Bruh:" prefixes, quotes around the reply and made-up lines of other people (`names`)."""
+    text = re.sub(r"<think(?:ing)?>.*?(?:</think(?:ing)?>|$)", "", text, flags=re.S | re.I)
+    text = re.sub(r"^.*</think(?:ing)?>", "", text, flags=re.S | re.I)
+    text = re.sub(r"</[a-z]+>", "", text).strip()  # stray closing tags
+    if "```" in text:
+        return text
+
+    own = _name_prefix(bot_names)
+    people = {name for name in names if name} - bot_names
+    others = _name_prefix(people) if people else None
+    lines = []
+    for line in text.splitlines():
+        line = _NOTE_RE.sub("", line)
+        line = _TRAILING_STAMP_RE.sub("", _LEADING_STAMP_RE.sub("", line))
+        unstamped = _BARE_STAMP_RE.sub("", line)  # "13:51 Bruh: hi", but not "13:51 works for me"
+        if own.match(unstamped) or (others and others.match(unstamped)):
+            line = unstamped
+        line = own.sub("", line)
+        if others and others.match(line):
+            if any(lines):
+                break  # from here on it plays the other people
+            line = others.sub("", line)
+        lines.append(_LEADING_STAMP_RE.sub("", line).rstrip())
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+    for left, right in ('""', "\u201c\u201d", "\u00ab\u00bb"):
+        if len(text) > 2 and text[0] == left and text[-1] == right and not {left, right} & set(text[1:-1]):
+            text = text[1:-1].strip()
+    return text
+
+
+def split_messages(text: str, limit: int) -> list[str]:
+    """One message per line, at most `limit`. Lists, quotes and code stay in one piece."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if limit <= 1 or len(lines) <= 1 or re.search(r"```|^\s*(?:[-*#>]|\d+[.)])\s", text, re.M):
+        parts = [text.strip()]
+    else:
+        parts = [*lines[:limit - 1], "\n".join(lines[limit - 1:])]
+    # Nobody ends a chat message with a period.
+    return [re.sub(r"(?<=[^\W\d_])\.$", "", part) for part in parts if part]
 
 
 def split_system(messages: list[dict]) -> tuple[str, list[dict]]:
@@ -60,9 +180,9 @@ async def post_json(session: aiohttp.ClientSession, url: str, payload: dict,
         return await resp.json()
 
 
-async def query_ollama(session, messages: list[dict], images: Images) -> str | None:
+async def query_ollama(session, messages: list[dict], images: Images, model: str, max_tokens: int) -> str | None:
     """Local Ollama and Ollama Cloud (cloud needs a key and rejects 'options')."""
-    payload = {"model": cfg["LLM_MODEL"], "stream": False, "messages": messages}
+    payload = {"model": model, "stream": False, "messages": messages}
     headers = {}
     if cfg["LLM_PROVIDER"] == "ollama_cloud":
         if not cfg["LLM_API_KEY"]:
@@ -70,7 +190,7 @@ async def query_ollama(session, messages: list[dict], images: Images) -> str | N
             return None
         headers = bearer(cfg["LLM_API_KEY"])
     else:
-        payload["options"] = {"num_predict": cfg["LLM_MAX_TOKENS"]}
+        payload["options"] = {"num_predict": max_tokens}
     if images:
         last_user_message(messages)["images"] = [b64 for b64, _ in images]
 
@@ -81,20 +201,20 @@ async def query_ollama(session, messages: list[dict], images: Images) -> str | N
     return content or None
 
 
-async def query_openai_compat(session, messages: list[dict], images: Images) -> str | None:
+async def query_openai_compat(session, messages: list[dict], images: Images, model: str, max_tokens: int) -> str | None:
     if images:
         msg = last_user_message(messages)
         msg["content"] = [
             *({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}} for b64, mime in images),
             {"type": "text", "text": msg["content"]},
         ]
-    payload = {"model": cfg["LLM_MODEL"], "max_tokens": cfg["LLM_MAX_TOKENS"], "messages": messages}
+    payload = {"model": model, "max_tokens": max_tokens, "messages": messages}
     data = await post_json(session, f"{cfg['LLM_BASE_URL']}/v1/chat/completions", payload,
                            bearer(cfg["LLM_API_KEY"]))
     return data["choices"][0]["message"]["content"].strip() if data else None
 
 
-async def query_anthropic(session, messages: list[dict], images: Images) -> str | None:
+async def query_anthropic(session, messages: list[dict], images: Images, model: str, max_tokens: int) -> str | None:
     system, chat = split_system(messages)
     if images:
         msg = last_user_message(chat)
@@ -103,7 +223,7 @@ async def query_anthropic(session, messages: list[dict], images: Images) -> str 
             {"type": "text", "text": msg["content"]},
         ]
     headers = {"x-api-key": cfg["LLM_API_KEY"], "anthropic-version": "2023-06-01"}
-    payload = {"model": cfg["LLM_MODEL"], "max_tokens": cfg["LLM_MAX_TOKENS"],
+    payload = {"model": model, "max_tokens": max_tokens,
                "system": system, "messages": chat}
     data = await post_json(session, f"{cfg['LLM_BASE_URL']}/v1/messages", payload, headers)
     if not data:
@@ -114,23 +234,23 @@ async def query_anthropic(session, messages: list[dict], images: Images) -> str 
     return text.strip() if text else None
 
 
-async def query_gemini(session, messages: list[dict], images: Images) -> str | None:
+async def query_gemini(session, messages: list[dict], images: Images, model: str, max_tokens: int) -> str | None:
     system, chat = split_system(messages)
     contents = [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
                 for m in chat]
     if images:
         last_user_message(contents)["parts"][:0] = [
             {"inline_data": {"mime_type": mime, "data": b64}} for b64, mime in images]
-    payload = {"contents": contents, "generationConfig": {"maxOutputTokens": cfg["LLM_MAX_TOKENS"]}}
+    payload = {"contents": contents, "generationConfig": {"maxOutputTokens": max_tokens}}
     if system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
-    url = (f"{cfg['LLM_BASE_URL']}/v1beta/models/{cfg['LLM_MODEL']}:generateContent"
+    url = (f"{cfg['LLM_BASE_URL']}/v1beta/models/{model}:generateContent"
            f"?key={cfg['LLM_API_KEY']}")
     data = await post_json(session, url, payload)
     return data["candidates"][0]["content"]["parts"][0]["text"].strip() if data else None
 
 
-async def query_openmodel(session, messages: list[dict], images: Images) -> str | None:
+async def query_openmodel(session, messages: list[dict], images: Images, model: str, max_tokens: int) -> str | None:
     """OpenModel uses the OpenAI Responses API."""
     if not cfg["LLM_API_KEY"]:
         print("❌ openmodel requires LLM_API_KEY. Get one at https://console.openmodel.ai")
@@ -142,7 +262,7 @@ async def query_openmodel(session, messages: list[dict], images: Images) -> str 
     if images:
         last_user_message(items)["content"][:0] = [
             {"type": "input_image", "image_url": f"data:{mime};base64,{b64}"} for b64, mime in images]
-    payload = {"model": cfg["LLM_MODEL"], "input": items, "max_output_tokens": cfg["LLM_MAX_TOKENS"]}
+    payload = {"model": model, "input": items, "max_output_tokens": max_tokens}
     if instructions:
         payload["instructions"] = instructions
     data = await post_json(session, f"{cfg['LLM_BASE_URL']}/v1/responses", payload, bearer(cfg["LLM_API_KEY"]))
@@ -160,55 +280,170 @@ PROVIDERS = {
 }
 
 
-async def query_llm(prompt: str, user_identity: str, history: list[dict], extra_system_prompt: str = "",
-                    channel_name: str = "", images: Images | None = None) -> str | None:
+async def send_query(messages: list[dict], images: Images | None = None, model: str = "",
+                     max_tokens: int = 0) -> str | None:
+    """Send messages to the configured provider. Returns None (and prints why) on any failure."""
     provider = cfg["LLM_PROVIDER"]
     query = PROVIDERS.get(provider)
+    messages = [dict(m) for m in messages]  # the providers put images into them
     if query is None:
         print(f"❌ Unknown LLM_PROVIDER '{provider}'.")
         return None
-    messages = build_messages(prompt, user_identity, history, extra_system_prompt, channel_name)
     try:
         timeout = aiohttp.ClientTimeout(total=cfg["LLM_TIMEOUT"])
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            return await query(session, messages, images or [])
+            return await query(session, messages, images or [], model or cfg["LLM_MODEL"],
+                               max_tokens or cfg["LLM_MAX_TOKENS"])
     except asyncio.TimeoutError:
         print(f"❌ LLM request timed out after {cfg['LLM_TIMEOUT']}s")
     except aiohttp.ClientConnectorError as e:
         print(f"❌ Cannot connect to LLM at {cfg['LLM_BASE_URL']} - is it running? ({e})")
     except Exception as e:
-        print(f"❌ LLM error ({provider}): {e}")
+        print(f"❌ LLM error ({provider}): {type(e).__name__}: {e}")
     return None
 
 
+async def query_llm(prompt: str, user_identity: str, history: list[dict], extra_system_prompt: str = "",
+                    channel_name: str = "", images: Images | None = None, may_pass: bool = False,
+                    tool: Callable[[str], str | None] | None = None) -> str | None:
+    """`tool` gets the reply; if it returns something, the LLM is shown that and writes its final reply."""
+    messages = build_messages(prompt, user_identity, history, extra_system_prompt, channel_name, may_pass)
+    names = {m["name"] for m in history if m.get("name")} | {user_identity}
+    reply = clean_reply(await send_query(messages, images) or "", names)
+    result = tool(reply) if tool and reply else None
+    if result:
+        messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
+        reply = clean_reply(await send_query(messages, images) or "", names)
+    return reply or None
+
+
+async def ask_vision(prompt: str, png_b64: str, model: str) -> str | None:
+    """One question about one picture, without Bruh's personality."""
+    # The higher limit leaves room for a line per emoji and for models that think first.
+    reply = await send_query([{"role": "user", "content": prompt}], [(png_b64, "image/png")], model, max_tokens=2000)
+    return clean_reply(reply) if reply else None
+
+
 async def ask_llm(channel, prompt: str, user_identity: str, history: list[dict],
-                  extra_system_prompt: str = "", images: Images | None = None) -> str | None:
-    """query_llm with the channel name filled in and an optional typing indicator."""
+                  extra_system_prompt: str = "", images: Images | None = None,
+                  still_needed: Callable[[], bool] = lambda: True, may_pass: bool = False,
+                  tool: Callable[[str], str | None] | None = None) -> str | None:
+    """query_llm for text chat: adds the message rules, the channel name, an optional typing indicator
+    and, with LLM_RETRY_UNTIL_SUCCESS, new attempts until it works or `still_needed` says to stop."""
+    if cfg["LLM_MAX_MESSAGES"] > 1:
+        extra_system_prompt = f"{MULTI_MESSAGE_RULES}\n\n{extra_system_prompt}".strip()
     args = dict(prompt=prompt, user_identity=user_identity, history=history,
                 extra_system_prompt=extra_system_prompt, channel_name=getattr(channel, "name", ""),
-                images=images)
-    if not cfg["LLM_TYPING_INDICATOR"]:
-        return await query_llm(**args)
-    async with channel.typing():
-        return await query_llm(**args)
+                images=images, may_pass=may_pass, tool=tool)
+    give_up_at = time.monotonic() + cfg["LLM_RETRY_MAX_MINUTES"] * 60 if cfg["LLM_RETRY_MAX_MINUTES"] > 0 else None
+    pause = 2
+    while True:
+        if cfg["LLM_TYPING_INDICATOR"] and not may_pass:
+            async with channel.typing():
+                reply = await query_llm(**args)
+        else:
+            reply = await query_llm(**args)
+        if reply or may_pass or not cfg["LLM_RETRY_UNTIL_SUCCESS"]:
+            return reply
+        if give_up_at and time.monotonic() + pause > give_up_at:
+            log("warning", f"[LLM-RETRY] Gave up after {cfg['LLM_RETRY_MAX_MINUTES']} min")
+            return None
+        log("info", f"[LLM-RETRY] No answer from the LLM, trying again in {pause}s")
+        await asyncio.sleep(pause)
+        pause = min(60, pause * 2)
+        if not still_needed():
+            return None
+
+
+HISTORY_LINE_LIMIT = 400  # characters kept of each older message
+
+
+# link -> what is on it, filled in by media.py for the gifs and images Bruh knows
+known_links: dict[str, str] = {}
+
+
+def link_title(url: str) -> str:
+    """The name in a gif site's link: tenor.com/view/walk-away-gif-8390063 -> 'walk away'."""
+    match = re.match(r"https?://(?:www\.)?(?:tenor|klipy|giphy)\.com/(?:\S*/)?([^/?#\s]+)", url)
+    words = re.split(r"[-_]+", match.group(1)) if match else []
+    return " ".join(w for w in words if not re.search(r"\d", w) and w.lower() not in ("gif", "gifs"))
+
+
+def describe_links(text: str) -> str:
+    """Replace gif links with what they show: '(gif: man walks away)'."""
+    def replace(match: re.Match) -> str:
+        about = known_links.get(match.group(0)) or link_title(match.group(0))
+        return f"(gif: {about})" if about else match.group(0)
+
+    return re.sub(r"https?://\S+", replace, text)
+
+
+def shorten(text: str, limit: int) -> str:
+    """One line of at most `limit` characters, with gif links described and other long links cut to their domain."""
+    text = describe_links(text)
+    text = re.sub(r"(https?://[^/\s]+/)\S{40,}", r"\1...", " ".join(text.split()))
+    return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+def describe_attachments(message: discord.Message) -> str:
+    """'(sent an image)' and the like, so the LLM knows about messages without text."""
+    notes = []
+    images = sum((a.content_type or "").startswith("image/") for a in message.attachments)
+    if images:
+        notes.append("(sent an image)" if images == 1 else f"(sent {images} images)")
+    notes += [f"(sent a file: {a.filename})" for a in message.attachments
+              if not (a.content_type or "").startswith("image/")]
+    notes += [f"(sent a sticker: {s.name})" for s in message.stickers]
+    return " ".join(notes)
+
+
+def replied_message(message: discord.Message) -> discord.Message | None:
+    ref = message.reference.resolved if message.reference else None
+    return ref if isinstance(ref, discord.Message) else None
+
+
+def reply_note(message: discord.Message, bot_user: discord.ClientUser) -> str:
+    """Which message this one answers: '(replying to Name: "text") '."""
+    ref = replied_message(message)
+    if ref is None:
+        return ""
+    who = "you" if ref.author == bot_user else ref.author.display_name
+    text = clean_reply(ref.content) if who == "you" else resolve_mentions(ref.content, message.guild)
+    quote = shorten(f"{text} {describe_attachments(ref)}", 200)
+    return f'(replying to {who}: "{quote}") ' if quote else f"(replying to {who}) "
 
 
 async def fetch_channel_context(channel, bot_user: discord.ClientUser,
-                                before: discord.Message | None = None) -> list[dict]:
-    """The last LLM_CONTEXT_MESSAGES channel messages as LLM chat history."""
+                                before: discord.Message | None = None, skip: set[int] = frozenset()) -> list[dict]:
+    """The last LLM_CONTEXT_MESSAGES channel messages (without the ids in `skip`) as LLM chat history."""
     limit = cfg["LLM_CONTEXT_MESSAGES"]
     if limit <= 0:
         return []
     guild = getattr(channel, "guild", None)
+    bot_names.update({bot_user.name, bot_user.display_name, *([guild.me.display_name] if guild else [])})
+
+    max_age = timedelta(hours=cfg["LLM_CONTEXT_MAX_AGE_HOURS"])
+    newest = before.created_at if before else discord.utils.utcnow()
     history = []
     async for msg in channel.history(limit=limit, before=before):
-        if not msg.content:
-            continue
+        if max_age and newest - msg.created_at > max_age:
+            break  # an old conversation, not this one
+        if msg.id in skip or msg.type not in (discord.MessageType.default, discord.MessageType.reply):
+            continue  # joins, pins, slash command output
         content = resolve_mentions(msg.content, guild)
         if msg.author == bot_user:
-            history.append({"role": "assistant", "content": content})
+            # Cleaned as well: one bad reply in the history teaches the model to repeat it.
+            content = "\n".join(shorten(line, HISTORY_LINE_LIMIT) for line in clean_reply(content).splitlines()
+                                if line.strip())
+            content = f"{content} {describe_attachments(msg)}".strip()
+            entry = {"role": "assistant", "content": content}
         else:
-            history.append({"role": "user", "content": f"[{msg.author.display_name}]: {content}"})
+            content = shorten(f"{content} {describe_attachments(msg)}", HISTORY_LINE_LIMIT)
+            if content:
+                content = reply_note(msg, bot_user) + content
+            entry = {"role": "user", "name": msg.author.display_name, "content": content}
+        if content:
+            history.append(entry)
     history.reverse()
     return history
 
@@ -236,9 +471,13 @@ async def fetch_image_as_base64(session: aiohttp.ClientSession, url: str) -> tup
 
 
 async def collect_message_images(message: discord.Message) -> Images:
-    """Images from a message's attachments and embeds."""
-    urls = [a.url for a in message.attachments if a.content_type and a.content_type.startswith("image/")]
-    urls += [url for e in message.embeds for url in (e.image.url, e.thumbnail.url) if url]
+    """Images from the attachments and embeds of a message, or else of the one it replies to."""
+    urls = []
+    for msg in filter(None, (message, replied_message(message))):
+        urls = [a.url for a in msg.attachments if a.content_type and a.content_type.startswith("image/")]
+        urls += [url for e in msg.embeds for url in (e.image.url, e.thumbnail.url) if url]
+        if urls:
+            break
     if not urls:
         return []
     async with aiohttp.ClientSession() as session:

@@ -217,11 +217,10 @@ class VoiceBrain:
         for u in self.transcript:
             if now - u.t > self.s.context_seconds:
                 continue
-            ago = int(now - u.t)
             if u.speaker_id == 0:
                 history.append({"role": "assistant", "content": u.text})
             else:
-                history.append({"role": "user", "content": f"[{u.name}] ({ago}s ago, voice): {u.text}"})
+                history.append({"role": "user", "name": u.name, "content": u.text})
         return history
 
     def _system_extra(self, humans: list[str]) -> str:
@@ -247,7 +246,7 @@ class VoiceBrain:
         if ambient:
             prompt = ("(The voice chat went quiet for a moment. If you have something genuinely funny "
                       f"to add to what was just said, say it in one short sentence. Otherwise reply exactly {PASS_WORD}.)")
-            who = "SYSTEM"
+            who = ""
         else:
             calls, self.pending_direct = self.pending_direct, []
             if not calls:

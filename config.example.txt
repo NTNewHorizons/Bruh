@@ -97,12 +97,13 @@ GREETING_CHANNEL_ID=
 
 
 
-# How long (seconds) the bot stays "active" in a channel after being pinged,
-# responding without needing a new @mention. Set to 0 to disable.
+# How long (seconds) the bot keeps talking with a person who pinged it, without a new @mention.
+# Every answer to them starts the time again. Set to 0 to disable.
 ATTENTION_WINDOW_SECONDS=300
 
 # Enable attention window + debounce mode.
-# true  = bot stays active in channel after a ping, responds without re-pinging
+# true  = after a ping the bot follows that person's messages, and the LLM skips the ones not meant for it.
+#         Others have to ping it, reply to it or call it by name ("bruh, ..."). Each followed message is an LLM request.
 # false = bot only responds to explicit @mentions (safer for busy servers)
 ENABLE_ATTENTION_WINDOW=false
 
@@ -210,6 +211,13 @@ LLM_FALLBACK_ON_ERROR=true
 # Leave empty to use a random mention_msg as the fallback.
 LLM_FALLBACK_MSG=
 
+# Instead of the fallback, keep asking the LLM until it answers (waits 2s, 4s, 8s ... up to 60s between tries).
+# If the same person writes to Bruh again in that channel, only their newest message is retried.
+LLM_RETRY_UNTIL_SUCCESS=false
+
+# Give up after this many minutes and use the fallback after all. 0 = never give up
+LLM_RETRY_MAX_MINUTES=60
+
 # Show a typing indicator while waiting for the LLM response
 LLM_TYPING_INDICATOR=true
 
@@ -227,6 +235,17 @@ LLM_PERCENTAGE_VALUE=75
 # Recommended: 15-30. Set to 0 to disable context fetching.
 LLM_CONTEXT_MESSAGES=20
 
+# Messages older than this many hours are left out, so Bruh doesn't answer yesterday's chat.
+# 0 = no age limit
+LLM_CONTEXT_MAX_AGE_HOURS=6
+
+# Bruh can answer with several messages in a row, like people do ("uhhh", then "no").
+# The most messages per answer. 1 = always one message
+LLM_MAX_MESSAGES=3
+
+# How fast he "types" between those messages, in characters per second. 0 = no pause
+LLM_TYPING_SPEED=15
+
 # Enable vision: bot will read image attachments when mentioned
 # Requires a vision-capable model (e.g. gpt-4o, claude-3-5-sonnet-20241022,
 # gemini-1.5-flash, llava for ollama)
@@ -234,6 +253,27 @@ ENABLE_LLM_VISION=false
 
 # Max image size in MB to process (images larger than this are skipped)
 LLM_VISION_MAX_MB=10
+
+# Let Bruh use the server's own emojis. He sees their names grouped by mood.
+ENABLE_LLM_EMOJIS=true
+
+# How many of them go into every request, the most used ones first (about 5 tokens each)
+LLM_EMOJI_LIMIT=60
+
+# Let Bruh pick the server's stickers and the gifs, images and videos from the default and mention message files.
+# He searches them by mood or content when he wants one, which costs one extra request.
+ENABLE_LLM_MEDIA=true
+
+# Least seconds between two of them in one channel (asking him for a gif works anyway)
+LLM_MEDIA_COOLDOWN=60
+
+# Model that looks at each emoji, sticker and gif once and describes it (same provider and key):
+# 25 emojis or 12 gifs per request. Empty = LLM_MODEL if ENABLE_LLM_VISION=true, otherwise Bruh
+# only knows their names
+LLM_DESCRIBE_MODEL=
+
+# File with the descriptions (relative to bot script directory). Delete it to describe everything again
+MEDIA_DATA_FILE=media_data.json
 
 # Enable logging of user messages and bot responses to a file
 ENABLE_LOGGING=true

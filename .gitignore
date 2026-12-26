@@ -5,6 +5,7 @@ mention_audio_msgs.txt
 config.txt
 *.pyc
 birthday_data.json
+media_data.json
 .idea/
 .env
 crowdin_links.json

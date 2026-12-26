@@ -222,6 +222,19 @@ When `ENABLE_MENTION_RESPONSES=true`, any message that @mentions the bot trigger
 
 > If `mention_msgs.txt` is empty, no response is sent and no error is raised.
 
+With `ENABLE_LLM=true` the answer comes from the LLM instead (personality: `PROMPT.txt`):
+
+- **Several messages in a row:** every line the LLM writes becomes its own Discord message, with a short typing pause in between. `LLM_MAX_MESSAGES` sets the maximum (`1` = always one message), `LLM_TYPING_SPEED` the pause. Lists and code are never split.
+- **Attention window** (`ENABLE_ATTENTION_WINDOW`): after a ping Bruh keeps following *that person* for `ATTENTION_WINDOW_SECONDS`. He ignores their messages that reply to, mention or start with the name of somebody else, or come after 3+ messages of other people; for the rest the LLM decides whether they are meant for him. After two that weren't, he stops following. Other people have to ping him, reply to him or call him by name.
+- **What he sees:** the last `LLM_CONTEXT_MESSAGES` messages not older than `LLM_CONTEXT_MAX_AGE_HOURS`, who replied to what, and notes about images, files and stickers. Slash command output is left out.
+- **Clean-up:** timestamps, `Bruh:` prefixes, `<think>` blocks and made-up lines of other people are removed from replies in code, since small models add them whatever the prompt says.
+- **Emojis, stickers and gifs** (`bruh/media.py`): Bruh knows the server's emojis and stickers and the gifs, images and videos in `default_msgs.txt` / `mention_msgs.txt`.
+  - *Describing:* a vision model looks at each item once (25 emojis or 12 gifs per request, two frames of anything that moves) and gives it a short description and moods, saved in `media_data.json`. Added and removed items are picked up about a minute later, and only new ones cost a request. Needs `ENABLE_LLM_VISION=true` or `LLM_DESCRIBE_MODEL`, otherwise Bruh only knows the names. Videos need ffmpeg.
+  - *Using:* emoji names grouped by mood are in every request (`LLM_EMOJI_LIMIT`). For the rest the LLM writes `[FIND:annoyed cat]`, the bot searches the library locally, and a second request shows the best 8 matches. He then answers with text, emojis, a gif, a sticker or a mix. This works with every provider, no native tool calling needed.
+  - *Understanding:* known gif links in the chat history are replaced with their description, so Bruh knows what was sent.
+- **When the LLM fails:** a fallback message, or with `LLM_RETRY_UNTIL_SUCCESS=true` new attempts until it answers (at most `LLM_RETRY_MAX_MINUTES`).
+- **Joining voice:** the LLM only gets the option to join when the message sounds like an invite (`is_voice_invite` in `bruh/voice.py`) and the author is in a voice channel.
+
 ---
 
 ### 6.3 Message Suggestions
@@ -399,6 +412,7 @@ bruh/                   ← building blocks used by bot.py
 ├── config.py           ← config.txt / .env loading, defaults, logging
 ├── storage.py          ← message lists and birthdays
 ├── llm.py              ← LLM providers, chat history, vision
+├── media.py            ← emojis, stickers and gifs: describing, searching, picking
 ├── voice.py            ← voice channel joining and sounds
 ├── voice_listen.py     ← hearing and talking in voice (audio in/out, sessions)
 ├── voice_brain.py      ← when to talk in voice, reply parsing

@@ -4,18 +4,31 @@ import asyncio
 import json
 import pathlib
 import random
+import re
 
 import discord
 
-from .config import BOT_DIR, SOUND_EXTENSIONS, cfg, clip, log
+from .config import BOT_DIR, SOUND_EXTENSIONS, cfg, log
 from .voice_listen import VoiceSession, listening_available, voice_recv
 
-def split_join(response: str) -> tuple[bool, str]:
-    """If the LLM reply starts with the word JOIN, return (True, rest of the reply)."""
-    words = response.strip().split(maxsplit=1)
-    if words and words[0].upper().rstrip(",.!?:") == "JOIN":
-        return True, words[1].strip() if len(words) > 1 else ""
-    return False, response.strip()
+# Words people use when they call somebody into voice, in English and Russian.
+_INVITE_RE = re.compile(
+    r"\b(?:vc|voice|join|hop (?:in|on)|pull up|(?:in|on|to) (?:the |a |our |my )?call|get (?:in|over) here"
+    r"|come (?:here|in|on in|over|hang|talk|chat)|войс\w*|вц|гс|голосов\w*|зайди|зайд[её]шь|заходи|залетай|залетишь"
+    r"|залезай|подключ(?:ай|и)сь|присоединяйся|(?:иди|го|давай) (?:сюда|к нам))\b", re.IGNORECASE)
+
+
+def is_voice_invite(text: str) -> bool:
+    """Could this message be calling Bruh into voice? The LLM decides, but only gets asked if so."""
+    return bool(_INVITE_RE.search(text))
+
+
+def split_join(response: str, invited: bool) -> tuple[bool, str]:
+    """Take the [JOIN] tag out of an LLM reply: (wants to join, the rest). Ignored unless invited."""
+    text, tags = re.subn(r"[ \t]*\[\s*JOIN\s*\][ \t]*", " ", response, flags=re.IGNORECASE)
+    if invited and not tags:
+        text, tags = re.subn(r"^\s*JOIN\b[\s,.!?:]*", "", text)  # small models forget the brackets
+    return invited and tags > 0, text.strip()
 
 
 class VoiceManager:
@@ -134,16 +147,10 @@ class VoiceManager:
         return None
 
     async def join(self, channel: discord.VoiceChannel, mode: str,
-                   text_channel: discord.abc.Messageable | None = None, intro: str = "") -> bool:
+                   text_channel: discord.abc.Messageable | None = None) -> bool:
         guild_id = channel.guild.id
         await self.disconnect(guild_id, reason="rejoining")
         self.load_sounds()
-
-        if text_channel and intro:
-            try:
-                await text_channel.send(clip(intro))
-            except discord.Forbidden:
-                pass
 
         vc = await self._connect(channel)
         if vc is None:
