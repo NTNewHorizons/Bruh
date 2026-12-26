@@ -246,6 +246,10 @@ LLM_MAX_MESSAGES=3
 # How fast he "types" between those messages, in characters per second. 0 = no pause
 LLM_TYPING_SPEED=15
 
+# Every word Bruh writes has a 1 in X chance of a typo. Half of the time he corrects it in the next message ("*word").
+# 0 = no typos
+LLM_TYPO_CHANCE=1000
+
 # Enable vision: bot will read image attachments when mentioned
 # Requires a vision-capable model (e.g. gpt-4o, claude-3-5-sonnet-20241022,
 # gemini-1.5-flash, llava for ollama)

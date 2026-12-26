@@ -1,6 +1,7 @@
 """LLM providers, chat-history building and image (vision) download."""
 import asyncio
 import base64
+import random
 import re
 import time
 from datetime import timedelta
@@ -148,6 +149,28 @@ def clean_reply(text: str, names=()) -> str:
         if len(text) > 2 and text[0] == left and text[-1] == right and not {left, right} & set(text[1:-1]):
             text = text[1:-1].strip()
     return text
+
+
+# A plain word, not a part of a link, an emoji or a mention
+_TYPO_WORD_RE = re.compile(r"(?<!\S)[^\W\d_]{4,}(?=[\s,.!?]|$)")
+
+
+def misspell(word: str) -> str:
+    """Swap two letters, lose one or press one twice. The first letter stays."""
+    i = random.randrange(1, len(word) - 1)
+    swapped = word[:i] + word[i + 1] + word[i] + word[i + 2:]
+    lost, doubled = word[:i] + word[i + 1:], word[:i] + word[i] + word[i:]
+    return random.choice([typo for typo in (swapped, swapped, lost, doubled) if typo != word])
+
+
+def add_typo(text: str, one_in: int) -> tuple[str, str]:
+    """Each word has a 1 in `one_in` chance of a typo, at most one per message: (text, the word meant or '')."""
+    if one_in > 0 and "```" not in text:
+        for match in _TYPO_WORD_RE.finditer(text):
+            if random.randrange(one_in) == 0:
+                word = match.group(0)
+                return text[:match.start()] + misspell(word) + text[match.end():], word
+    return text, ""
 
 
 def split_messages(text: str, limit: int) -> list[str]:

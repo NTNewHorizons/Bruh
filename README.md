@@ -224,7 +224,7 @@ When `ENABLE_MENTION_RESPONSES=true`, any message that @mentions the bot trigger
 
 With `ENABLE_LLM=true` the answer comes from the LLM instead (personality: `PROMPT.txt`):
 
-- **Several messages in a row:** every line the LLM writes becomes its own Discord message, with a short typing pause in between. `LLM_MAX_MESSAGES` sets the maximum (`1` = always one message), `LLM_TYPING_SPEED` the pause. Lists and code are never split.
+- **Several messages in a row:** every line the LLM writes becomes its own Discord message, with a short typing pause in between. `LLM_MAX_MESSAGES` sets the maximum (`1` = always one message), `LLM_TYPING_SPEED` the pause. Rarely (`LLM_TYPO_CHANCE`) he makes a typo and may correct it in the next message. Lists and code are never split.
 - **Attention window** (`ENABLE_ATTENTION_WINDOW`): after a ping Bruh keeps following *that person* for `ATTENTION_WINDOW_SECONDS`. He ignores their messages that reply to, mention or start with the name of somebody else, or come after 3+ messages of other people; for the rest the LLM decides whether they are meant for him. After two that weren't, he stops following. Other people have to ping him, reply to him or call him by name.
 - **What he sees:** the last `LLM_CONTEXT_MESSAGES` messages not older than `LLM_CONTEXT_MAX_AGE_HOURS`, who replied to what, and notes about images, files and stickers. Slash command output is left out.
 - **Clean-up:** timestamps, `Bruh:` prefixes, `<think>` blocks and made-up lines of other people are removed from replies in code, since small models add them whatever the prompt says.

@@ -23,7 +23,7 @@ from PIL import Image
 from bruh.config import BOT_DIR, GUILD, cfg, channel_label, clip, log
 from bruh.crowdin import ROLE_TIERS, crowdin, crowdin_links, earned_role_ids, next_tier, verify as crowdin_verify
 from bruh.images import build_demotivator, build_quote
-from bruh.llm import (ask_llm, collect_message_images, describe_attachments, fetch_channel_context,
+from bruh.llm import (add_typo, ask_llm, collect_message_images, describe_attachments, fetch_channel_context,
                       is_pass, llm_status_request, replied_message, reply_note, resolve_mentions, split_messages)
 from bruh.media import Toolbox, media_book, render_emojis
 from bruh.storage import MONTHS, BirthdayStore, birthdays, msgs
@@ -75,6 +75,13 @@ async def send_llm_text(channel: discord.abc.Messageable, text: str, reply_to: d
     guild = getattr(channel, "guild", None)
     text, extras = (tools or Toolbox(channel)).take(text)
     parts = [p for part in split_messages(text, cfg["LLM_MAX_MESSAGES"]) if (p := render_emojis(part, guild))]
+    typed = []
+    for part in parts:
+        part, meant = add_typo(part, cfg["LLM_TYPO_CHANCE"])
+        typed.append(part)
+        if meant and cfg["LLM_MAX_MESSAGES"] > 1 and random.random() < 0.5:
+            typed.append(f"*{meant}")  # noticed it
+    parts = typed
     outgoing = [{"content": clip(part)} for part in parts] + extras
     if not outgoing:
         raise ValueError("Nothing left to send after clean-up")
