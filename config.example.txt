@@ -64,6 +64,20 @@ SHITPOST_LLM_EXTRA_PROMPT=Write ONE shitpost. No intro, no warm-up, just the pos
 
 
 
+# --- Dead Chat ---
+# When people were chatting in a channel and it went quiet, Bruh writes something ("dead chat", a gif, a joke).
+# Once per silence: he waits until somebody writes again before he does it another time.
+ENABLE_DEAD_CHAT=false
+
+# Channels where he does it, comma-separated
+DEAD_CHAT_CHANNEL_IDS=
+
+# How many quiet hours count as dead, and after how many days without people he leaves the channel alone
+DEAD_CHAT_QUIET_HOURS=8
+DEAD_CHAT_MAX_DAYS=5
+
+
+
 # --- Role IDs ---
 #Role to ping when a new suggestion is posted
 SUGGESTION_PING_ROLE_ID=
@@ -97,13 +111,13 @@ GREETING_CHANNEL_ID=
 
 
 
-# How long (seconds) the bot keeps talking with a person who pinged it, without a new @mention.
-# Every answer to them starts the time again. Set to 0 to disable.
+# How long (seconds) the bot reads along in a channel after a ping. Every message it sends there
+# starts the time again. Set to 0 to disable.
 ATTENTION_WINDOW_SECONDS=300
 
 # Enable attention window + debounce mode.
-# true  = after a ping the bot follows that person's messages, and the LLM skips the ones not meant for it.
-#         Others have to ping it, reply to it or call it by name ("bruh, ..."). Each followed message is an LLM request.
+# true  = after a ping the bot reads the whole chat there. When it pauses, the LLM gets the new messages and decides
+#         if it answers one of them (from anybody) or stays silent. One LLM request per pause, also when it stays silent.
 # false = bot only responds to explicit @mentions (safer for busy servers)
 ENABLE_ATTENTION_WINDOW=false
 
@@ -117,7 +131,7 @@ LLM_DEBOUNCE_SECONDS=2
 # --- Feature Toggles ---
 ENABLE_RANDOM_MESSAGES=true
 ENABLE_MENTION_RESPONSES=true
-# Use Discord reply (threads message) instead of plain send
+# Use a Discord reply when other messages came in before the answer was ready. false = never
 ENABLE_REPLY_TO_MESSAGE=true
 ENABLE_AUTO_THREAD=false
 ENABLE_CHICKEN_OUT=true

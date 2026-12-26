@@ -222,11 +222,11 @@ class MediaBook:
 
     async def _fresh_link(self, url: str) -> str:
         """Discord's file links expire after a day; ask Discord for a working one."""
-        if self.bot is None or not re.match(r"https?://(?:cdn|media)\.discordapp\.(?:com|net)/", url):
+        if self.bot is None or not re.match(r"https?://(?:cdn|media)\.discordapp\.(?:com|net)/attachments/", url):
             return url
         answer = await self.bot.http.request(discord.http.Route("POST", "/attachments/refresh-urls"),
                                              json={"attachment_urls": [url]})
-        return answer["refreshed_urls"][0]["refreshed"]
+        return answer["refreshed_urls"][0]["refreshed"] or url
 
     async def _load(self, session: aiohttp.ClientSession, item_id: str, source) -> list[Image.Image] | None:
         entry = self.data[item_id]
@@ -369,10 +369,12 @@ class Toolbox:
     def search(self, reply: str) -> str | None:
         """If the LLM asked for a search, the results to show it."""
         query = _FIND_RE.search(reply)
-        if not query or not self.can_search:
-            return None
-        self.found = media_book.search(query.group(1), self.guild)
-        log("info", f"[MEDIA-FIND] {query.group(1)!r}: {len(self.found)} match(es)")
+        return self.offer(query.group(1)) if query and self.can_search else None
+
+    def offer(self, query: str) -> str:
+        """Search and list the matches for the LLM to pick from."""
+        self.found = media_book.search(query, self.guild)
+        log("info", f"[MEDIA-FIND] {query!r}: {len(self.found)} match(es)")
         lines = [f"{n}. {KINDS[e['kind']]}: {e['desc'] or e['name']}" for n, (e, _) in enumerate(self.found, 1)]
         return ("FOUND:\n" + ("\n".join(lines) or "nothing") +
                 "\n\n(Now write your final answer: text, or [SEND:number] to send one of these, or text and "

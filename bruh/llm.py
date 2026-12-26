@@ -54,7 +54,7 @@ def merge_turns(history: list[dict]) -> list[dict]:
 
 CHAT_RULES = """HOW THE CHAT WORKS:
 - Other people's lines look like "Name: text". Lines without a name are what you said earlier.
-- Answer only the newest message. Everything before it is background: use it if it matters, don't recap it.
+- What is new comes at the end, under NEW. Everything before it is background: use it if it matters, don't recap it.
 - Don't say the same thing you already said earlier.
 - Write only your own words: no name in front, no time or date, no quotes around it, no lines for other people."""
 
@@ -63,13 +63,18 @@ hit enter in the middle of a thought, write two or three very short lines instea
 
 
 def is_pass(reply: str) -> bool:
-    return bool(re.match(rf"\W*{PASS_WORD}\W*(?:\n|$)", reply))
+    return bool(re.search(rf"^\W*{PASS_WORD}\W*$", reply, re.M))
+
+
+def language_note(text: str) -> str:
+    """Without "not Russian" small models drift into Russian because of the chat around the message."""
+    latin, cyrillic = re.findall(r"[a-z]", text, re.I), re.findall(r"[а-яёіїєґ]", text, re.I)
+    return "in the language they used" + (", not in Russian" if len(latin) > len(cyrillic) else "")
 
 
 def build_messages(prompt: str, user_identity: str, history: list[dict],
-                   extra_system_prompt: str, channel_name: str, may_pass: bool = False) -> list[dict]:
-    """`user_identity` is who wrote `prompt`; empty means it is an instruction, not somebody's message.
-    `may_pass`: it may not be meant for Bruh at all, then the LLM should answer PASS."""
+                   extra_system_prompt: str, channel_name: str) -> list[dict]:
+    """`user_identity` is who wrote `prompt`; empty means it is an instruction, not somebody's message."""
     system = [cfg["LLM_SYSTEM_PROMPT"], CHAT_RULES]
     # What changes between requests goes last, so providers can cache the part before it.
     if extra_system_prompt:
@@ -79,20 +84,45 @@ def build_messages(prompt: str, user_identity: str, history: list[dict],
 
     if user_identity:
         # Small models follow the end of the prompt best, so the key rules are repeated there.
-        # Without "not Russian" small models drift into Russian because of the chat around the message.
-        is_latin = len(re.findall(r"[a-z]", prompt, re.I)) > len(re.findall(r"[а-яёіїєґ]", prompt, re.I))
-        task = (f"answer {user_identity} with only the text of your message, in the language they used"
-                + (", not in Russian" if is_latin else ""))
-        if may_pass:
-            task = (f"{user_identity} did not tag you. If they are talking to somebody else or to nobody in particular, "
-                    f"there is nothing to answer, or you are not sure, write only {PASS_WORD}. If it is clearly meant for you, {task}")
-        prompt = f"NEWEST MESSAGE:\n{user_identity}: {prompt}\n\n({task[0].upper()}{task[1:]}.)"
+        prompt = (f"NEW MESSAGE:\n{user_identity}: {prompt}\n\n"
+                  f"(Answer {user_identity} with only the text of your message, {language_note(prompt)}.)")
     turns = merge_turns(history)
     if turns and turns[-1]["role"] == "user":
         turns[-1]["content"] += f"\n\n{prompt}"
     else:
         turns.append({"role": "user", "content": prompt})
     return [{"role": "system", "content": "\n\n".join(system)}, *turns]
+
+
+def reading_prompt(lines: list[tuple[str, str]], own_share: int) -> str:
+    """The (name, text) messages Bruh reads along without being tagged, and his choice to answer or not.
+    `own_share`: how many of the last 10 messages are his."""
+    many = len(lines) > 1
+    listed = "\n".join(f"{n}. {name}: {text}" if many else f"{name}: {text}" for n, (name, text) in enumerate(lines, 1))
+    return (
+        f"NEW MESSAGE{'S' if many else ''}:\n{listed}\n\n"
+        "(Nobody tagged you, you are reading along. Decide if you say something:\n"
+        f"- Write only {PASS_WORD} to stay silent. Do that when people talk to each other and don't need you, when it is "
+        "just a remark, or when you have nothing good to add. Most of the time this is the right choice.\n"
+        "- Write a message if somebody talks to you or about you, goes on with your conversation, asks everybody "
+        "something you can answer, or you have a really good line. You can answer anybody, not only the people "
+        "you already talked to.\n"
+        + (f"You wrote {own_share} of the last 10 messages already, so {PASS_WORD} unless they are talking to you.\n"
+           if own_share >= 4 else "")
+        + ("Start with [TO:number] of the message you answer, like [TO:2], then only the text of your message, "
+           if many else "Your message is only its text, ")
+        + f"{language_note(' '.join(text for _, text in lines))}.)")
+
+
+def split_target(reply: str, count: int) -> tuple[str, int]:
+    """Take the [TO:number] tag out of a reply: (the rest, index of the message it answers, by default the last)."""
+    match = (re.search(r"\[\s*TO\s*:?\s*#?(\d+)[^\]]*\]|^\W*TO\s*:\s*#?(\d+)\W*", reply, re.I)
+             or (re.match(r"\s*#?(\d{1,2})[.:)]\s+(?=\S)", reply) if count > 1 else None))
+    if not match:
+        return reply, count - 1
+    number = int(next(group for group in match.groups() if group))
+    rest = (reply[:match.start()] + reply[match.end():]).strip()
+    return rest, number - 1 if 1 <= number <= count else count - 1
 
 
 # ============================================================
@@ -327,11 +357,12 @@ async def send_query(messages: list[dict], images: Images | None = None, model: 
 
 
 async def query_llm(prompt: str, user_identity: str, history: list[dict], extra_system_prompt: str = "",
-                    channel_name: str = "", images: Images | None = None, may_pass: bool = False,
-                    tool: Callable[[str], str | None] | None = None) -> str | None:
-    """`tool` gets the reply; if it returns something, the LLM is shown that and writes its final reply."""
-    messages = build_messages(prompt, user_identity, history, extra_system_prompt, channel_name, may_pass)
-    names = {m["name"] for m in history if m.get("name")} | {user_identity}
+                    channel_name: str = "", images: Images | None = None,
+                    tool: Callable[[str], str | None] | None = None, people: set[str] = frozenset()) -> str | None:
+    """`tool` gets the reply; if it returns something, the LLM is shown that and writes its final reply.
+    `people`: names in the prompt that are not in `history`."""
+    messages = build_messages(prompt, user_identity, history, extra_system_prompt, channel_name)
+    names = {m["name"] for m in history if m.get("name")} | {user_identity} | people
     reply = clean_reply(await send_query(messages, images) or "", names)
     result = tool(reply) if tool and reply else None
     if result:
@@ -350,14 +381,15 @@ async def ask_vision(prompt: str, png_b64: str, model: str) -> str | None:
 async def ask_llm(channel, prompt: str, user_identity: str, history: list[dict],
                   extra_system_prompt: str = "", images: Images | None = None,
                   still_needed: Callable[[], bool] = lambda: True, may_pass: bool = False,
-                  tool: Callable[[str], str | None] | None = None) -> str | None:
+                  tool: Callable[[str], str | None] | None = None, people: set[str] = frozenset()) -> str | None:
     """query_llm for text chat: adds the message rules, the channel name, an optional typing indicator
-    and, with LLM_RETRY_UNTIL_SUCCESS, new attempts until it works or `still_needed` says to stop."""
+    and, with LLM_RETRY_UNTIL_SUCCESS, new attempts until it works or `still_needed` says to stop.
+    `may_pass`: the answer may be silence, so no typing indicator and no retries."""
     if cfg["LLM_MAX_MESSAGES"] > 1:
         extra_system_prompt = f"{MULTI_MESSAGE_RULES}\n\n{extra_system_prompt}".strip()
     args = dict(prompt=prompt, user_identity=user_identity, history=history,
                 extra_system_prompt=extra_system_prompt, channel_name=getattr(channel, "name", ""),
-                images=images, may_pass=may_pass, tool=tool)
+                images=images, tool=tool, people=people)
     give_up_at = time.monotonic() + cfg["LLM_RETRY_MAX_MINUTES"] * 60 if cfg["LLM_RETRY_MAX_MINUTES"] > 0 else None
     pause = 2
     while True:
@@ -436,8 +468,8 @@ def reply_note(message: discord.Message, bot_user: discord.ClientUser) -> str:
     return f'(replying to {who}: "{quote}") ' if quote else f"(replying to {who}) "
 
 
-async def fetch_channel_context(channel, bot_user: discord.ClientUser,
-                                before: discord.Message | None = None, skip: set[int] = frozenset()) -> list[dict]:
+async def fetch_channel_context(channel, bot_user: discord.ClientUser, skip: set[int] = frozenset(),
+                                max_age_hours: int | None = None) -> list[dict]:
     """The last LLM_CONTEXT_MESSAGES channel messages (without the ids in `skip`) as LLM chat history."""
     limit = cfg["LLM_CONTEXT_MESSAGES"]
     if limit <= 0:
@@ -445,11 +477,11 @@ async def fetch_channel_context(channel, bot_user: discord.ClientUser,
     guild = getattr(channel, "guild", None)
     bot_names.update({bot_user.name, bot_user.display_name, *([guild.me.display_name] if guild else [])})
 
-    max_age = timedelta(hours=cfg["LLM_CONTEXT_MAX_AGE_HOURS"])
-    newest = before.created_at if before else discord.utils.utcnow()
+    max_age = timedelta(hours=cfg["LLM_CONTEXT_MAX_AGE_HOURS"] if max_age_hours is None else max_age_hours)
+    now = discord.utils.utcnow()
     history = []
-    async for msg in channel.history(limit=limit, before=before):
-        if max_age and newest - msg.created_at > max_age:
+    async for msg in channel.history(limit=limit):
+        if max_age and now - msg.created_at > max_age:
             break  # an old conversation, not this one
         if msg.id in skip or msg.type not in (discord.MessageType.default, discord.MessageType.reply):
             continue  # joins, pins, slash command output
