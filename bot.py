@@ -613,9 +613,9 @@ GREETING_PROMPT_EXTRA = (
 async def on_ready():
     print(f"✅ {bot.user} is online!")
     media_book.bot = bot
-    sync_media(delay=5)
     for guild in bot.guilds:
         sync_media(guild, delay=5)
+    sync_media(delay=10)  # after the emojis: they are quick, hundreds of gifs are not
 
 
 background_tasks: set[asyncio.Task] = set()  # asyncio itself keeps only weak references
