@@ -115,9 +115,22 @@ async def bot_reply(message: discord.Message, content: str | None = None, **kwar
 send_locks: dict[int, asyncio.Lock] = {}
 
 
+async def show_typing(channel, seconds: float):
+    """Wait this long, with "Bruh is typing..." if LLM_TYPING_INDICATOR is on."""
+    if cfg["LLM_TYPING_INDICATOR"]:
+        try:
+            async with channel.typing():
+                await asyncio.sleep(seconds)
+            return
+        except discord.HTTPException:
+            pass
+    await asyncio.sleep(seconds)
+
+
 async def send_llm_text(channel: discord.abc.Messageable, text: str, reply_to: discord.Message | None = None,
-                        tools: Toolbox | None = None):
-    """Send an LLM answer as one or more messages, pausing to "type" each next one. Gifs and stickers go last."""
+                        tools: Toolbox | None = None, type_first: bool = False):
+    """Send an LLM answer as one or more messages, pausing to "type" each next one. Gifs and stickers go last.
+    `type_first`: also type before the first one, for answers that came without a typing indicator."""
     guild = getattr(channel, "guild", None)
     text, extras = (tools or Toolbox(channel)).take(text)
     parts = [p for part in split_messages(text, cfg["LLM_MAX_MESSAGES"]) if (p := render_emojis(part, guild))]
@@ -135,14 +148,10 @@ async def send_llm_text(channel: discord.abc.Messageable, text: str, reply_to: d
     no_mass_pings = discord.AllowedMentions(everyone=False, roles=False, replied_user=False)
     async with send_locks.setdefault(channel.id, asyncio.Lock()):
         for i, message in enumerate(outgoing):
-            if i and cfg["LLM_TYPING_SPEED"] > 0:
+            if (i or type_first) and cfg["LLM_TYPING_SPEED"] > 0:
                 length = len(message["content"]) if i < len(parts) else 15
                 pause = min(5.0, 0.6 + length / cfg["LLM_TYPING_SPEED"]) * random.uniform(0.8, 1.2)
-                if cfg["LLM_TYPING_INDICATOR"]:
-                    async with channel.typing():
-                        await asyncio.sleep(pause)
-                else:
-                    await asyncio.sleep(pause)
+                await show_typing(channel, pause)
             if i == 0 and reply_to:
                 await bot_reply(reply_to, allowed_mentions=no_mass_pings, **message)
             else:
@@ -357,7 +366,11 @@ def schedule_debounced_reply(message: discord.Message):
     messages.append(message)
 
     async def fire():
-        await asyncio.sleep(max(0, cfg["LLM_DEBOUNCE_SECONDS"]))
+        pause = max(0, cfg["LLM_DEBOUNCE_SECONDS"])
+        if bot.sleep.asleep or not cfg["ENABLE_LLM"]:
+            await asyncio.sleep(pause)
+        else:
+            await show_typing(message.channel, pause)  # Discord shows it for up to 10s more, until ask_llm goes on
         await bot.sleep.get_up(message, say_wut)
         del bursts[key]
         await respond_to_mention(messages)
@@ -456,7 +469,7 @@ def join_parts(*parts: str) -> str:
 
 
 async def deliver(response: str, target: discord.Message, tools: Toolbox, invited: bool, invite: discord.Message,
-                  may_ignore: bool):
+                  may_ignore: bool, type_first: bool = False):
     """Do what the LLM decided: send its message to `target`, react, join voice, leave or ignore the channel."""
     channel = target.channel
     if is_ignoring(channel.id):
@@ -476,7 +489,7 @@ async def deliver(response: str, target: discord.Message, tools: Toolbox, invite
         minutes = re.search(r"\d+", ignore)
         start_ignoring(channel, int(minutes.group(0)) if minutes else 5)
     if text:
-        await send_llm_text(channel, text, reply_to=target, tools=tools)
+        await send_llm_text(channel, text, reply_to=target, tools=tools, type_first=type_first)
     log("info", f"[LLM-REPLY] BOT - {target.author} | {text!r}" + (f" reacted {reaction}" if reacted else ""))
     bot.sleep.talked()
     remember_later(channel, target)
@@ -569,7 +582,7 @@ async def consider_answering(channel, messages: list[discord.Message], uninvited
             log("info", f"[WINDOW-PASS] {channel_label(channel)} | {len(messages)} new message(s), nothing to say")
             return False
         log("info", f"[{'JOIN-IN' if uninvited else 'WINDOW'}] {channel_label(channel)} | answering {messages[index].author}: {messages[index].content!r}")
-        await deliver(text, messages[index], tools, invited, invite, bool(ignore_note))
+        await deliver(text, messages[index], tools, invited, invite, bool(ignore_note), type_first=True)
         return True
     except Exception as e:  # nobody asked, so nobody needs an error message
         log("warning", f"[WINDOW-ERROR] {channel_label(channel)} | {type(e).__name__}: {e}")
