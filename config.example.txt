@@ -102,7 +102,8 @@ JOIN_IN_AWAY_HOURS=4
 # channel. One LLM request per conversation. Members can use /my-memory and /forget-me
 ENABLE_MEMORY=false
 
-# How long he holds a grudge (or likes somebody), in hours, and how long he remembers facts, in days
+# How long he holds a grudge (or likes somebody), in hours, and how long he remembers facts, in days.
+# His own mood only lasts an hour
 MEMORY_GRUDGE_HOURS=6
 MEMORY_FACT_DAYS=30
 
@@ -116,7 +117,7 @@ MEMORY_DATA_FILE=memory.json
 # Commands, moderation and everything else keep working.
 ENABLE_SLEEP=false
 
-# His night, in UTC hours, like 1-9. Empty = no night, only naps
+# His night, in UTC hours (not your local time), like 7-11 for 1 to 5 in the morning at UTC-6. Empty = only naps
 SLEEP_HOURS=
 
 # Chance (0-100) every 10 minutes to take a nap of 20-60 minutes, if nobody talked to him for half an hour
@@ -261,7 +262,8 @@ LLM_SYSTEM_PROMPT=
 # Max tokens the LLM will generate per response
 LLM_MAX_TOKENS=200
 
-# Seconds to wait for the LLM before giving up
+# Seconds to wait for the LLM before giving up. With LLM_RETRY_UNTIL_SUCCESS a short time (15) is better: a request
+# that hangs is then asked again soon. Describing pictures always gets at least 90 seconds
 LLM_TIMEOUT=30
 
 # If LLM fails or times out, fall back to a random mention message instead of showing an error

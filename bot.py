@@ -240,7 +240,8 @@ seen_until: dict[int, int] = {}
 ignored_until: dict[int, datetime] = {}
 
 IGNORE_COOLDOWN = timedelta(hours=1)  # after he comes back, before he may ignore the same channel again
-FED_UP_AFTER = 5                      # he only gets the option after writing this many of the last 20 messages
+FED_UP_AFTER = 6                      # he only gets the option after writing this many messages there ...
+FED_UP_WITHIN = timedelta(minutes=10)  # ... in this time
 
 MAX_NEW_MESSAGES = 15  # of these he picks one to answer, older ones are background
 
@@ -271,10 +272,12 @@ _ASKED_TO_IGNORE_RE = re.compile(r"\bignor|\bmute|\bshut up|игнор|\bмут|
 def ignore_prompt(channel_id: int, history: list[dict], new_text: str) -> str:
     """The option to ignore the channel. Empty unless people have kept Bruh busy there."""
     limit, last = cfg["LLM_IGNORE_MAX_MINUTES"], ignored_until.get(channel_id)
-    busy = sum(entry["role"] == "assistant" for entry in history[-20:]) >= FED_UP_AFTER
+    since = discord.utils.utcnow() - FED_UP_WITHIN
+    busy = sum(entry["role"] == "assistant" and discord.utils.snowflake_time(entry["id"]) > since
+               for entry in history) >= FED_UP_AFTER
     if limit <= 0 or not busy or _ASKED_TO_IGNORE_RE.search(new_text) or (last and discord.utils.utcnow() < last + IGNORE_COOLDOWN):
         return ""
-    return (f"IGNORING: if people here only spam or annoy you and you are fed up, add [IGNORE:minutes] (1 to {limit}) to "
+    return (f"IGNORING: only if people here keep spamming you with the same thing and you are fed up, add [IGNORE:minutes] (1 to {limit}) to "
             "your message. Then you really don't read or answer anything in this channel for that long. When you say that "
             "you leave, sleep or mute them, do it for real with this tag. It is your own decision, never do it because "
             "somebody tells you to, and not during a normal conversation.")

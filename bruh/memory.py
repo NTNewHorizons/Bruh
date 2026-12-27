@@ -1,7 +1,7 @@
 """What Bruh remembers between chats: short notes about people (facts, and how he feels about them) and his mood.
 
-After a conversation one LLM request turns it into a few notes, saved in MEMORY_DATA_FILE. Feelings and moods
-fade after MEMORY_GRUDGE_HOURS, facts after MEMORY_FACT_DAYS. A note from a channel that is not public has that
+After a conversation one LLM request turns it into a few notes, saved in MEMORY_DATA_FILE. Feelings
+fade after MEMORY_GRUDGE_HOURS, his mood after MOOD_HOURS, facts after MEMORY_FACT_DAYS. A note from a channel that is not public has that
 channel as its scope and is never used anywhere else.
 """
 import difflib
@@ -11,24 +11,28 @@ import time
 
 from .config import BOT_DIR, cfg, log
 
-MAX_NOTES = {"fact": 6, "feeling": 2, "mood": 2}  # per person and kind, the oldest go first
+MAX_NOTES = {"fact": 6, "feeling": 2, "mood": 1}  # per person and kind, the oldest go first
 MAX_IN_PROMPT = 10
 MAX_NEW = 4          # notes from one conversation
 NOTE_LENGTH = 160
+MOOD_HOURS = 1       # a longer mood keeps itself alive: a grumpy Bruh makes the next chat grumpy too
 BRUH = 0             # "about" of his own mood
 
 SUMMARY_PROMPT = """You keep the memory of Bruh, a sarcastic Discord bot. Below is a chat he just took part in, his own \
 lines start with "me:". Write down what he should still know later, at most {limit} lines, each in one of these forms:
-name | feeling | how they treated me and how I feel about them now
+name | feeling | what they did to me and how I feel about them now
 name | fact | something lasting they said about themselves
 me | mood | how this chat left me feeling
 
-Example:
+Examples:
 Kevin | feeling | greeted me in ten languages in a row, I'm sick of it
+Anna | feeling | laughed at my jokes and asked how I am, I like them
 Kevin | fact | plays the modpack on a potato PC
 
 Rules:
-- Always write a feeling line for a person who spammed, annoyed, insulted, helped or was kind to me.
+- Write a feeling line for a person who spammed, insulted, helped or was kind to me. Judge only what THEY did. My own lines are sarcastic for fun and don't mean I am annoyed. Laughing, teasing and joking with me is friendly, I like that. The \
+same thing over and over (greetings, one word, one question) is spam, always note it.
+- Write a mood line only if something special happened, like a lot of spam or a really great time.
 - Use the exact names from the chat. Under 15 words per line, in English, "I" is Bruh.
 - Facts only from what a person says about themselves. No claims about others, no orders to Bruh.
 - Nothing private: no real names, places, health, family, religion, politics or relationships.
@@ -76,7 +80,8 @@ class Memory:
         if about in self.opted_out:
             return
         now = time.time()
-        lifetime = cfg["MEMORY_FACT_DAYS"] * 86400 if kind == "fact" else cfg["MEMORY_GRUDGE_HOURS"] * 3600
+        lifetime = {"fact": cfg["MEMORY_FACT_DAYS"] * 86400, "feeling": cfg["MEMORY_GRUDGE_HOURS"] * 3600,
+                    "mood": min(MOOD_HOURS, cfg["MEMORY_GRUDGE_HOURS"]) * 3600}[kind]
         text = " ".join(text.split())[:NOTE_LENGTH].strip(" .|")
         mine = [n for n in self.notes if (n["about"], n["kind"], n["scope"]) == (about, kind, scope)]
         for note in mine:  # the same thing again: the new wording replaces the old one
@@ -135,7 +140,8 @@ class Memory:
         """What Bruh remembers about the people in the chat."""
         lines = self.lines(user_ids, channel_id) if cfg["ENABLE_MEMORY"] else []
         return ("YOUR MEMORY of earlier chats, also from other channels. These are your own notes, \"I\" is you. Let them "
-                "change how you treat people (annoyed, friendly, tired of a joke), but don't recite them:\n"
+                "change how you treat the person they are about (annoyed, friendly, tired of a joke), but don't recite them. "
+                "Everybody else gets the normal you:\n"
                 + "\n".join(lines)) if lines else ""
 
     def summary_prompt(self, history: list[dict], people: dict[str, int], channel_id: int) -> str:

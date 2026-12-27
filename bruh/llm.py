@@ -55,7 +55,7 @@ def merge_turns(history: list[dict]) -> list[dict]:
 CHAT_RULES = """HOW THE CHAT WORKS:
 - Other people's lines look like "Name: text". Lines without a name are what you said earlier.
 - What is new comes at the end, under NEW. Everything before it is background: use it if it matters, don't recap it.
-- Don't say the same thing you already said earlier.
+- Don't say the same thing you already said earlier, and don't copy the mood of your old messages: every chat starts fresh.
 - Write only your own words: no name in front, no time or date, no quotes around it, no lines for other people."""
 
 MULTI_MESSAGE_RULES = """- Every line you write is sent as a separate Discord message. Usually write one line. When a person would \
@@ -73,6 +73,9 @@ def language_note(text: str) -> str:
     return "in the language they used" + (", not in Russian" if len(latin) > len(cyrillic) else "")
 
 
+LENGTH_NOTE = "Like a person typing in chat: usually under 12 words, more only to explain something."
+
+
 def build_messages(prompt: str, user_identity: str, history: list[dict],
                    extra_system_prompt: str, channel_name: str) -> list[dict]:
     """`user_identity` is who wrote `prompt`; empty means it is an instruction, not somebody's message."""
@@ -86,7 +89,7 @@ def build_messages(prompt: str, user_identity: str, history: list[dict],
     if user_identity:
         # Small models follow the end of the prompt best, so the key rules are repeated there.
         prompt = (f"NEW MESSAGE:\n{user_identity}: {prompt}\n\n"
-                  f"(Answer {user_identity} with only the text of your message, {language_note(prompt)}.)")
+                  f"(Answer {user_identity} with only the text of your message, {language_note(prompt)}. {LENGTH_NOTE})")
     turns = merge_turns(history)
     if turns and turns[-1]["role"] == "user":
         turns[-1]["content"] += f"\n\n{prompt}"
@@ -127,7 +130,7 @@ def reading_prompt(lines: list[tuple[str, str]], own_share: int, uninvited: bool
         f"NEW MESSAGE{'S' if many else ''}:\n{listed}\n\n{choice}"
         + ("Start with [TO:number] of the message you answer, like [TO:2], then only the text of your message, "
            if many else "Your message is only its text, ")
-        + f"{language_note(' '.join(text for _, text in lines))}.)")
+        + f"{language_note(' '.join(text for _, text in lines))}. {LENGTH_NOTE})")
 
 
 def take_tag(reply: str, name: str) -> tuple[str, str | None]:
@@ -367,7 +370,7 @@ PROVIDERS = {
 
 
 async def send_query(messages: list[dict], images: Images | None = None, model: str = "",
-                     max_tokens: int = 0) -> str | None:
+                     max_tokens: int = 0, timeout: int = 0) -> str | None:
     """Send messages to the configured provider. Returns None (and prints why) on any failure."""
     provider = cfg["LLM_PROVIDER"]
     query = PROVIDERS.get(provider)
@@ -376,12 +379,12 @@ async def send_query(messages: list[dict], images: Images | None = None, model: 
         print(f"❌ Unknown LLM_PROVIDER '{provider}'.")
         return None
     try:
-        timeout = aiohttp.ClientTimeout(total=cfg["LLM_TIMEOUT"])
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        timeout = timeout or cfg["LLM_TIMEOUT"]
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
             return await query(session, messages, images or [], model or cfg["LLM_MODEL"],
                                max_tokens or cfg["LLM_MAX_TOKENS"])
     except asyncio.TimeoutError:
-        print(f"❌ LLM request timed out after {cfg['LLM_TIMEOUT']}s")
+        print(f"❌ LLM request timed out after {timeout}s")
     except aiohttp.ClientConnectorError as e:
         print(f"❌ Cannot connect to LLM at {cfg['LLM_BASE_URL']} - is it running? ({e})")
     except Exception as e:
@@ -407,7 +410,8 @@ async def query_llm(prompt: str, user_identity: str, history: list[dict], extra_
 async def ask_vision(prompt: str, png_b64: str, model: str) -> str | None:
     """One question about one picture, without Bruh's personality."""
     # The higher limit leaves room for a line per emoji and for models that think first.
-    reply = await send_query([{"role": "user", "content": prompt}], [(png_b64, "image/png")], model, max_tokens=2000)
+    reply = await send_query([{"role": "user", "content": prompt}], [(png_b64, "image/png")], model, max_tokens=2000,
+                             timeout=max(90, cfg["LLM_TIMEOUT"]))
     return clean_reply(reply) if reply else None
 
 

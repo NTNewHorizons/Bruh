@@ -49,7 +49,8 @@ class SleepCycle:
         self.hours = night_hours(cfg["SLEEP_HOURS"])
         self.until: datetime | None = None
         self.waking_at: float | None = None  # a ping came in, he wakes up at this moment
-        self.woken_at = self.last_talk = -1e9
+        self.woken_at = -1e9
+        self.last_talk = time.monotonic()  # awake for a while after a restart
 
     @property
     def asleep(self) -> bool:
@@ -106,4 +107,4 @@ class SleepCycle:
     def prompt(self) -> str:
         if time.monotonic() - self.woken_at > SLEEPY_SECONDS:
             return ""
-        return "You were asleep and a ping has just woken you up. You are still sleepy."
+        return "You were asleep and a ping has just woken you up. Be a bit sleepy, but not annoyed."
