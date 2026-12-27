@@ -24,9 +24,10 @@ from PIL import Image
 from bruh.config import BOT_DIR, GUILD, cfg, channel_label, clip, log
 from bruh.crowdin import ROLE_TIERS, crowdin, crowdin_links, earned_role_ids, next_tier, verify as crowdin_verify
 from bruh.images import build_demotivator, build_quote
-from bruh.llm import (add_typo, ask_llm, collect_message_images, describe_attachments, describe_links,
-                      fetch_channel_context, is_pass, llm_status_request, reading_prompt, replied_message, reply_note,
-                      resolve_mentions, split_messages, split_target, take_tag, needs_answer, send_query, Images, REACT_RULE)
+from bruh.llm import (add_typo, ask_llm, bot_names, collect_message_images, describe_attachments,
+                      describe_links, fetch_channel_context, is_pass, llm_status_request, needs_answer, reading_prompt,
+                      replied_message, reply_note, resolve_mentions, says_he_leaves, send_query, split_messages, split_target,
+                      take_tag, wants_him_gone, Images, REACT_RULE)
 from bruh.media import Toolbox, find_emoji, media_book, render_emojis
 from bruh.memory import memory
 from bruh.selfinfo import about_self
@@ -235,7 +236,7 @@ class Look:
     last_at: float = 0
 
 
-# channel_id -> until when Bruh reads along there. Opened by a ping, extended every time he says something
+# channel_id -> until when Bruh reads along there. Opened by a ping, extended every time he answers somebody who talks to him
 windows: dict[int, datetime] = {}
 # channel_id -> messages he will look at once the chat pauses
 looks: dict[int, Look] = {}
@@ -296,21 +297,47 @@ def ignore_prompt(channel_id: int, history: list[dict], new_text: str) -> str:
 # channel_id -> until when he doesn't look in uninvited, because he left the conversation there
 away_until: dict[int, datetime] = {}
 
-_GO_AWAY_RE = re.compile(
-    r"\b(?:go away|get out|get lost|leave us|leave me|shut up|stfu|stop (?:interrupting|talking)|butt out|nobody asked"
-    r"|not (?:talking )?to you|уйди|уходи|свали|отстань|отвали|не лезь|не мешай|не встревай|помолчи|замолчи|заткнись"
-    r"|тебя не спрашивали|не с тобой)\b", re.IGNORECASE)
+# channel_id -> (the last message he had read when he left, the newest one at that moment)
+left_after: dict[int, tuple[int, int]] = {}
+
 LEAVE_NOTE = (
-    "LEAVING: they may want you out of their conversation. It is up to you: stay, or say something short and add [LEAVE] to "
-    "your answer. Then you stop reading here and only come back when somebody pings you.")
+    "LEAVING: they want you to be quiet, so this is your last message here until somebody pings you. Make it one short line.")
+
+# channel_id -> when he last said something nobody asked for
+butted_in: dict[int, float] = {}
+BUTT_IN_BREAK = 120  # seconds after that in which he only answers people who talk to him
 
 
-def leave_conversation(channel):
+def leave_conversation(channel, last_read: int):
+    """`last_read`: messages up to this id don't get an answer any more."""
+    left_after[channel.id] = last_read, max(last_read, channel.last_message_id or 0)
     windows.pop(channel.id, None)
     away_until[channel.id] = discord.utils.utcnow() + timedelta(hours=cfg["JOIN_IN_AWAY_HOURS"])
     log("info", f"[LEAVE] Bruh left the conversation in {channel_label(channel)}")
     if cfg["ENABLE_JOIN_IN"]:
         start_task(look_elsewhere(), "look-elsewhere")
+
+
+def left_since(message: discord.Message) -> bool:
+    """Did Bruh leave the conversation while he was still thinking about this message?"""
+    return message.id <= left_after.get(message.channel.id, (0, 0))[0]
+
+
+def is_for_bruh(message: discord.Message, messages: list[discord.Message], history: list[dict]) -> bool:
+    """Does an untagged message talk to Bruh? It has his name in it or comes right after something he said."""
+    if message.reference:
+        ref = replied_message(message)
+        return bool(ref) and ref.author == bot.user
+    if message.mentions:
+        return bot.user in message.mentions
+    if any(re.search(rf"\b{re.escape(name)}\b", message.content, re.IGNORECASE) for name in bot_names):
+        return True
+    chat = [(entry["id"], entry["role"] == "assistant", entry.get("author_id")) for entry in history]
+    chat += [(msg.id, False, msg.author.id) for msg in messages]
+    for _, is_bruh, author_id in sorted((line for line in chat if line[0] < message.id), key=lambda line: line[0], reverse=True):
+        if is_bruh or author_id != message.author.id:
+            return is_bruh
+    return False
 
 
 def open_window(channel):
@@ -470,10 +497,11 @@ def join_parts(*parts: str) -> str:
 
 
 async def deliver(response: str, target: discord.Message, tools: Toolbox, invited: bool, invite: discord.Message,
-                  may_ignore: bool, type_first: bool = False):
-    """Do what the LLM decided: send its message to `target`, react, join voice, leave or ignore the channel."""
+                  may_ignore: bool, type_first: bool = False, asked: bool = True, leaving: bool = False):
+    """Do what the LLM decided: send its message to `target`, react, join voice, leave or ignore the channel.
+    `asked`: somebody talked to him, so he reads on. `leaving`: he already left, these are his last words."""
     channel = target.channel
-    if is_ignoring(channel.id):
+    if is_ignoring(channel.id) or (not leaving and left_since(target)):
         return  # he decided that in another answer meanwhile
     response, ignore = take_tag(response, "IGNORE")
     response, reaction = take_tag(response, "REACT")
@@ -489,14 +517,17 @@ async def deliver(response: str, target: discord.Message, tools: Toolbox, invite
     if ignores:
         minutes = re.search(r"\d+", ignore)
         start_ignoring(channel, int(minutes.group(0)) if minutes else 5)
+    elif not leaving and (leaves is not None or (says_he_leaves(text) and not wants_join)):
+        leaving = True
+        leave_conversation(channel, max(target.id, seen_until.get(channel.id, 0)))
     if text:
         await send_llm_text(channel, text, reply_to=target, tools=tools, type_first=type_first)
     log("info", f"[LLM-REPLY] BOT - {target.author} | {text!r}" + (f" reacted {reaction}" if reacted else ""))
     bot.sleep.talked()
     remember_later(channel, target)
-    if leaves is not None:
-        leave_conversation(channel)
-    elif not ignores:
+    if not asked and text:
+        butted_in[channel.id] = time.monotonic()
+    if asked and not ignores and not leaving:
         open_window(channel)
     if wants_join:
         voice_channel = voice_state(invite)
@@ -520,6 +551,17 @@ async def handle_llm_mention(messages: list[discord.Message]):
     author = message.author
     asked_by = (message.channel.id, author.id)
     newest_question[asked_by] = message.id
+    if left_since(message):
+        return
+    raw_text = "\n".join(get_mention_text(msg) for msg in messages)
+    told_off = wants_him_gone(raw_text)
+    if told_off:
+        if message.id <= left_after.get(message.channel.id, (0, 0))[1]:
+            return  # somebody else said it too, he is already gone
+        leave_conversation(message.channel, message.id)
+
+    def still_needed() -> bool:
+        return newest_question.get(asked_by) == message.id and (told_off or not left_since(message))
 
     try:
         prompt = "\n".join(text for msg in messages if (text := message_text(msg)))
@@ -528,21 +570,19 @@ async def handle_llm_mention(messages: list[discord.Message]):
         tools = Toolbox(message.channel, prompt)
         history = await read_channel(message.channel, skip=messages)
         ignore_note = ignore_prompt(message.channel.id, history, prompt)
-        raw_text = "\n".join(get_mention_text(msg) for msg in messages)
         may_skip = not needs_answer(raw_text) and not any(msg.attachments for msg in messages)
         question = prompt + image_note + (IGNORE_REMINDER if ignore_note else "") + (SKIP_NOTE if may_skip else "")
         extra = join_parts(about_self(tools.has_media), tools.prompt(), REACT_RULE, f"{author.display_name}'s username is {author.name}.",
                            recall(message.channel, messages, history), bot.sleep.prompt(), voice_note, ignore_note,
-                           LEAVE_NOTE if _GO_AWAY_RE.search(raw_text) else "")
+                           LEAVE_NOTE if told_off else "")
         response = await ask_llm(message.channel, question, author.display_name, history, extra,
-                                 images, still_needed=lambda: newest_question.get(asked_by) == message.id,
-                                 tool=tools.search)
-        if not response and newest_question.get(asked_by) != message.id:
-            return  # they wrote something newer while this one was failing; that one gets the answer
+                                 images, still_needed=still_needed, tool=tools.search)
+        if not response and not still_needed():
+            return  # they wrote something newer while this one was failing (that one gets the answer), or he left
         if may_skip and response and is_pass(response, any_case=True):
             log("info", f"[MENTION-PASS] {channel_label(message.channel)} | {author}: left without an answer")
             return
-        await deliver(response or "", message, tools, invited, message, bool(ignore_note))
+        await deliver(response or "", message, tools, invited, message, bool(ignore_note), leaving=told_off)
 
     except discord.Forbidden:
         log("warning", f"[LLM-REPLY] No permission to send in {channel_label(message.channel)}")
@@ -560,18 +600,31 @@ async def consider_answering(channel, messages: list[discord.Message], uninvited
     """Show the LLM the new messages nobody tagged Bruh in. It answers any of them, or stays silent.
     `uninvited`: he only looked into the channel. Returns True if he takes part or reads on."""
     try:
+        history = await read_channel(channel, skip=messages)
+        for_bruh = [msg for msg in messages if is_for_bruh(msg, messages, history)]
+        if not uninvited and time.monotonic() - butted_in.get(channel.id, -1e9) < BUTT_IN_BREAK:
+            if not for_bruh:
+                log("info", f"[WINDOW-PASS] {channel_label(channel)} | {len(messages)} new message(s), just butted in")
+                return False
+            if len(for_bruh) < len(messages):  # the others are only background
+                messages = for_bruh
+                history = await read_channel(channel, skip=messages)
+        told_off = next((msg for msg in reversed(for_bruh)
+                         if not uninvited and wants_him_gone(msg.content)), None)
+        if told_off:
+            leave_conversation(channel, told_off.id)
+
         lines = [(msg.author.display_name, message_text(msg)) for msg in messages]
         images, image_note = await message_images(messages[-3:])
         invite = next((msg for msg in reversed(messages) if is_voice_invite(msg.content)), messages[-1])
         invited, voice_note = voice_invite_prompt(invite, voice_state(invite))
         tools = Toolbox(channel, " ".join(text for _, text in lines))
-        history = await read_channel(channel, skip=messages)
         latest = history[-max(0, 10 - len(messages)):] if len(messages) < 10 else []
         ignore_note = ignore_prompt(channel.id, history, " ".join(text for _, text in lines))
         own_share = sum(entry["role"] == "assistant" for entry in latest)
 
         extra = join_parts(about_self(tools.has_media), tools.prompt(), REACT_RULE, recall(channel, messages, history),
-                           bot.sleep.prompt(), voice_note, ignore_note)
+                           bot.sleep.prompt(), voice_note, ignore_note, LEAVE_NOTE if told_off else "")
         response = await ask_llm(channel, reading_prompt(lines, own_share, uninvited) + image_note
                                  + (IGNORE_REMINDER if ignore_note else ""), "", history, extra, images, may_pass=True,
                                  tool=tools.search, people={name for name, _ in lines})
@@ -584,7 +637,10 @@ async def consider_answering(channel, messages: list[discord.Message], uninvited
             log("info", f"[WINDOW-PASS] {channel_label(channel)} | {len(messages)} new message(s), nothing to say")
             return False
         log("info", f"[{'JOIN-IN' if uninvited else 'WINDOW'}] {channel_label(channel)} | answering {messages[index].author}: {messages[index].content!r}")
-        await deliver(text, messages[index], tools, invited, invite, bool(ignore_note), type_first=True)
+        await deliver(text, messages[index], tools, invited, invite, bool(ignore_note), type_first=True,
+                      asked=messages[index] in for_bruh, leaving=bool(told_off))
+        if uninvited and not left_since(messages[index]) and not is_ignoring(channel.id):
+            open_window(channel)  # to hear what they say about it
         return True
     except Exception as e:  # nobody asked, so nobody needs an error message
         log("warning", f"[WINDOW-ERROR] {channel_label(channel)} | {type(e).__name__}: {e}")

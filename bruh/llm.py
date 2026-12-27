@@ -56,6 +56,7 @@ CHAT_RULES = """HOW THE CHAT WORKS:
 - Other people's lines look like "Name: text". Lines without a name are what you said earlier.
 - What is new comes at the end, under NEW. Everything before it is background: use it if it matters, don't recap it.
 - Don't say the same thing you already said earlier, and don't copy the mood of your old messages: every chat starts fresh.
+- If you say that you leave, you are gone for real: you stop reading until somebody pings you. Say it only if you mean it.
 - Write only your own words: no name in front, no time or date, no quotes around it, no lines for other people."""
 
 MULTI_MESSAGE_RULES = """- Every line you write is sent as a separate Discord message. Usually write one line. When a person would \
@@ -148,6 +149,33 @@ _QUESTION_RE = re.compile(
 def needs_answer(text: str) -> bool:
     """Would silence look like the bot is broken? "lol" and "ok" can be left alone, a question can't."""
     return len(text.split()) > 6 or bool(_QUESTION_RE.search(text))
+
+
+_GO_AWAY_RE = re.compile(
+    r"(?<!don't )(?<!dont )(?<!не )\b(?:go away|get lost|get out(?! of (?!here))|leave us|leave me alone|shut up|stfu|shush|be quiet"
+    r"|stop (?:interrupting|talking)|butt out|nobody asked|not (?:talking )?to you|уйди|уходи|свали|отстань|отвали|не лезь"
+    r"|не мешай|не встревай|помолчи|замолчи|заткнись|тебя не спрашивали|не с тобой)\b", re.I)
+_ADVICE_RE = re.compile(r"\b(?:how|make|makes|как|чтобы)\b", re.I)
+
+
+def wants_him_gone(text: str) -> bool:
+    """"shut up", but not "how do I make the radiation go away"."""
+    return bool(_GO_AWAY_RE.search(text)) and not _ADVICE_RE.search(text)
+
+
+_END = r"(?=(?:\s+(?:now|then|guys|bro|man|lol|bye|rn|here|again|отсюда|пока|все|всё))*\s*(?:[^\w\s?]|$))"
+_LEAVES_RE = re.compile(
+    r"(?<!think )(?<!if )\b(?:i['’]?m|i am|imma|ima|i['’]?ll|i will)\s+(?:(?:just|really|actually|officially|gonna|going to|about to)\s+)*"
+    r"(?:leaving(?!\s+(?:it|that|those|them|my|your|on|tomorrow|the (?!chat|channel|server|conversation))\b)"
+    rf"|(?:leave|out|outta here|out of here|off|gone|dipping|going to (?:bed|sleep)|off to (?:bed|sleep)){_END})"
+    r"|^\W*(?:ok|okay|fine|alright|aight)\W+leaving\b|\bleaving now\b"
+    r"|(?<!не )\b(?:ухожу|сваливаю|ливаю)\b(?! от)"
+    rf"|(?<!\w)я\s+(?:пош[её]л|уш[её]л|свалил|спать|пош[её]л спать){_END}|\bпойду спать\b", re.I | re.M)
+
+
+def says_he_leaves(reply: str) -> bool:
+    """Bruh says he is going, with or without the [LEAVE] tag (small models forget it)."""
+    return bool(_LEAVES_RE.search(reply))
 
 
 def split_target(reply: str, count: int) -> tuple[str, int]:

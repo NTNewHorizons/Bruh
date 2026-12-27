@@ -158,8 +158,8 @@ GREETING_CHANNEL_ID=
 
 
 
-# How long (seconds) the bot reads along in a channel after a ping. Every message it sends there
-# starts the time again. Set to 0 to disable.
+# How long (seconds) the bot reads along in a channel after a ping. Every answer to somebody
+# who talks to it starts the time again. Set to 0 to disable.
 ATTENTION_WINDOW_SECONDS=300
 
 # Enable attention window + debounce mode.
