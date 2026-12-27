@@ -105,6 +105,14 @@ class SleepCycle:
         await say(message, random.choice(WAKE_WORDS_RU if is_russian else WAKE_WORDS))
 
     def prompt(self) -> str:
-        if time.monotonic() - self.woken_at > SLEEPY_SECONDS:
-            return ""
-        return "You were asleep and a ping has just woken you up. Be a bit sleepy, but not annoyed."
+        """The time and how awake he is."""
+        now = discord.utils.utcnow()
+        parts = [f"It is {now:%A, %H:%M} UTC now. Mention the time only if it matters."]
+        if time.monotonic() - self.woken_at <= SLEEPY_SECONDS:
+            parts.append("You were asleep and a ping has just woken you up. Be a bit sleepy, but not annoyed.")
+        elif cfg["ENABLE_SLEEP"] and self.hours:
+            if night_end(now, self.hours):
+                parts.append("It is your bedtime, you are only still up because people talk to you.")
+            elif night_end(now + timedelta(hours=1), self.hours):
+                parts.append("You go to bed in less than an hour.")
+        return " ".join(parts)

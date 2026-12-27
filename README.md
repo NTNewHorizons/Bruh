@@ -233,6 +233,7 @@ With `ENABLE_LLM=true` the answer comes from the LLM instead (personality: `PROM
 - **Joining in** (`ENABLE_JOIN_IN`): now and then he looks into one of `JOIN_IN_CHANNEL_IDS` where people are talking, and the LLM decides: join them, only read along, or go away. At most `JOIN_IN_MAX_PER_DAY` times a day. When people don't want him in a conversation he can leave it, then he stays away from that channel for `JOIN_IN_AWAY_HOURS` unless somebody pings him.
 - **Memory** (`ENABLE_MEMORY`, `bruh/memory.py`): when a conversation is over (or every 10 minutes in a long one), one LLM request turns it into a few notes: facts people said about themselves, how he feels about them, and his mood. Feelings fade after `MEMORY_GRUDGE_HOURS`, his mood after an hour, facts after `MEMORY_FACT_DAYS`. In a chat he only gets the notes about the people in it. Notes from a channel that less than half of the server can read are only used in that channel. `/my-memory` shows a member's notes, `/forget-me` deletes them and opts out.
 - **Sleep** (`ENABLE_SLEEP`, `bruh/sleep.py`): during `SLEEP_HOURS` and for random naps he is idle and doesn't chat. A ping wakes him up after 20-90 seconds, he says something like "wut" and then answers. He doesn't fall asleep within half an hour of talking to somebody.
+- **What he knows about himself** (`bruh/selfinfo.py`): his model, abilities, limits, memory and sleep, taken from the settings, plus the current time. He uses it when somebody asks about him. Keys, IDs and the honeypot are left out.
 - **What he sees:** the last `LLM_CONTEXT_MESSAGES` messages not older than `LLM_CONTEXT_MAX_AGE_HOURS`, who replied to what, and notes about images, files and stickers. Slash command output is left out.
 - **Clean-up:** timestamps, `Bruh:` prefixes, `<think>` blocks and made-up lines of other people are removed from replies in code, since small models add them whatever the prompt says.
 - **Emojis, stickers and gifs** (`bruh/media.py`): Bruh knows the server's emojis and stickers and the gifs, images and videos in `default_msgs.txt` / `mention_msgs.txt`.
@@ -423,6 +424,7 @@ bruh/                   ← building blocks used by bot.py
 ├── llm.py              ← LLM providers, chat history, vision
 ├── media.py            ← emojis, stickers and gifs: describing, searching, picking
 ├── memory.py           ← what Bruh remembers about people between chats
+├── selfinfo.py         ← what Bruh knows about himself
 ├── sleep.py            ← when Bruh sleeps and how a ping wakes him
 ├── voice.py            ← voice channel joining and sounds
 ├── voice_listen.py     ← hearing and talking in voice (audio in/out, sessions)

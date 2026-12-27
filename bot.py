@@ -29,6 +29,7 @@ from bruh.llm import (add_typo, ask_llm, collect_message_images, describe_attach
                       resolve_mentions, split_messages, split_target, take_tag, needs_answer, send_query, Images, REACT_RULE)
 from bruh.media import Toolbox, find_emoji, media_book, render_emojis
 from bruh.memory import memory
+from bruh.selfinfo import about_self
 from bruh.sleep import SleepCycle
 from bruh.storage import MONTHS, BirthdayStore, birthdays, msgs
 from bruh.voice import VoiceManager, is_voice_invite, split_join
@@ -530,7 +531,7 @@ async def handle_llm_mention(messages: list[discord.Message]):
         raw_text = "\n".join(get_mention_text(msg) for msg in messages)
         may_skip = not needs_answer(raw_text) and not any(msg.attachments for msg in messages)
         question = prompt + image_note + (IGNORE_REMINDER if ignore_note else "") + (SKIP_NOTE if may_skip else "")
-        extra = join_parts(tools.prompt(), REACT_RULE, f"{author.display_name}'s username is {author.name}.",
+        extra = join_parts(about_self(tools.has_media), tools.prompt(), REACT_RULE, f"{author.display_name}'s username is {author.name}.",
                            recall(message.channel, messages, history), bot.sleep.prompt(), voice_note, ignore_note,
                            LEAVE_NOTE if _GO_AWAY_RE.search(raw_text) else "")
         response = await ask_llm(message.channel, question, author.display_name, history, extra,
@@ -569,7 +570,8 @@ async def consider_answering(channel, messages: list[discord.Message], uninvited
         ignore_note = ignore_prompt(channel.id, history, " ".join(text for _, text in lines))
         own_share = sum(entry["role"] == "assistant" for entry in latest)
 
-        extra = join_parts(tools.prompt(), REACT_RULE, recall(channel, messages, history), voice_note, ignore_note)
+        extra = join_parts(about_self(tools.has_media), tools.prompt(), REACT_RULE, recall(channel, messages, history),
+                           bot.sleep.prompt(), voice_note, ignore_note)
         response = await ask_llm(channel, reading_prompt(lines, own_share, uninvited) + image_note
                                  + (IGNORE_REMINDER if ignore_note else ""), "", history, extra, images, may_pass=True,
                                  tool=tools.search, people={name for name, _ in lines})

@@ -353,8 +353,8 @@ class Toolbox:
         self.guild = getattr(channel, "guild", None)
         self.found: list[tuple[dict, object]] = []
         rested = time.monotonic() - media_book.last_sent.get(channel.id, -1e9) >= cfg["LLM_MEDIA_COOLDOWN"]
-        self.can_search = bool(enabled("media") and (rested or _WANTS_MEDIA_RE.search(asked))
-                               and any(e["kind"] != "emoji" for e, _ in media_book.available(self.guild).values()))
+        self.has_media = enabled("media") and any(e["kind"] != "emoji" for e, _ in media_book.available(self.guild).values())
+        self.can_search = bool(self.has_media and (rested or _WANTS_MEDIA_RE.search(asked)))
 
     def prompt(self) -> str:
         parts = [media_book.emoji_prompts.get(self.guild.id, "") if self.guild else ""]
