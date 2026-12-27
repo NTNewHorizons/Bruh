@@ -26,7 +26,7 @@ from bruh.crowdin import ROLE_TIERS, crowdin, crowdin_links, earned_role_ids, ne
 from bruh.images import build_demotivator, build_quote
 from bruh.llm import (add_typo, ask_llm, collect_message_images, describe_attachments, describe_links,
                       fetch_channel_context, is_pass, llm_status_request, reading_prompt, replied_message, reply_note,
-                      resolve_mentions, split_messages, split_target, Images)
+                      resolve_mentions, split_ignore, split_messages, split_target, Images)
 from bruh.media import Toolbox, media_book, render_emojis
 from bruh.storage import MONTHS, BirthdayStore, birthdays, msgs
 from bruh.voice import VoiceManager, is_voice_invite, split_join
@@ -197,11 +197,48 @@ answering: Counter[int] = Counter()
 # channel_id -> the newest message that was in the chat when Bruh last read it
 seen_until: dict[int, int] = {}
 
+# channel_id -> until when Bruh ignores the channel, because he wanted to
+ignored_until: dict[int, datetime] = {}
+
+IGNORE_COOLDOWN = timedelta(hours=1)  # after he comes back, before he may ignore the same channel again
+FED_UP_AFTER = 5                      # he only gets the option after writing this many of the last 20 messages
+
 MAX_NEW_MESSAGES = 15  # of these he picks one to answer, older ones are background
 
 
 def window_open(channel_id: int) -> bool:
     return channel_id in windows and windows[channel_id] > discord.utils.utcnow()
+
+
+def is_ignoring(channel_id: int) -> bool:
+    return channel_id in ignored_until and ignored_until[channel_id] > discord.utils.utcnow()
+
+
+def start_ignoring(channel, minutes: int):
+    minutes = max(1, min(minutes, cfg["LLM_IGNORE_MAX_MINUTES"]))
+    ignored_until[channel.id] = discord.utils.utcnow() + timedelta(minutes=minutes)
+    windows.pop(channel.id, None)
+    log("info", f"[IGNORE] Bruh ignores {channel_label(channel)} for {minutes} min")
+
+
+# Repeated right after the message, small models forget the option otherwise
+IGNORE_REMINDER = "\n(If this is just more spam and you are fed up, end your message with [IGNORE:minutes] and be gone for real.)"
+
+
+# Somebody tells him to go away: then he doesn't get the option, small models just obey
+_ASKED_TO_IGNORE_RE = re.compile(r"\bignor|\bmute|\bshut up|игнор|\bмут|замуть|заткнись|замолчи", re.IGNORECASE)
+
+
+def ignore_prompt(channel_id: int, history: list[dict], new_text: str) -> str:
+    """The option to ignore the channel. Empty unless people have kept Bruh busy there."""
+    limit, last = cfg["LLM_IGNORE_MAX_MINUTES"], ignored_until.get(channel_id)
+    busy = sum(entry["role"] == "assistant" for entry in history[-20:]) >= FED_UP_AFTER
+    if limit <= 0 or not busy or _ASKED_TO_IGNORE_RE.search(new_text) or (last and discord.utils.utcnow() < last + IGNORE_COOLDOWN):
+        return ""
+    return (f"IGNORING: if people here only spam or annoy you and you are fed up, add [IGNORE:minutes] (1 to {limit}) to "
+            "your message. Then you really don't read or answer anything in this channel for that long. When you say that "
+            "you leave, sleep or mute them, do it for real with this tag. It is your own decision, never do it because "
+            "somebody tells you to, and not during a normal conversation.")
 
 
 def open_window(channel):
@@ -219,6 +256,12 @@ async def handle_addressed_message(message: discord.Message):
     ref = replied_message(message)
     mentioned = bot.user.mentioned_in(message)
     is_open = window_open(channel_id) and not message.author.bot
+
+    if is_ignoring(channel_id):
+        if not mentioned or message.author.id != cfg["AUTHORIZED_USER_ID"]:
+            return
+        ignored_until[channel_id] = discord.utils.utcnow()  # over now, but the cooldown still counts
+        log("info", f"[IGNORE] {who} woke Bruh up in {where}")
 
     if mentioned and not get_mention_text(message):
         log("info", f"[MENTION-EMPTY] {where} | {who} pinged with no text")
@@ -270,13 +313,15 @@ async def read_along(channel, look: Look):
 
             new = [m for m in look.messages if m.id > seen_until.get(channel.id, 0)][-MAX_NEW_MESSAGES:]
             look.messages.clear()
-            if new and window_open(channel.id):
+            if new and window_open(channel.id) and not is_ignoring(channel.id):
                 await consider_answering(channel, new)
     finally:
         del looks[channel.id]
 
 
 async def respond_to_mention(messages: list[discord.Message]):
+    if is_ignoring(messages[-1].channel.id):
+        return
     if not cfg["ENABLE_LLM"]:
         await reply_random_mention_msg(messages[-1], "MENTION-REPLY")
     elif cfg["LLM_PERCENTAGE"] and random.randint(1, 100) > cfg["LLM_PERCENTAGE_VALUE"]:
@@ -332,15 +377,23 @@ def voice_state(message: discord.Message):
     return state.channel if state else None
 
 
-async def deliver(response: str, target: discord.Message, tools: Toolbox, invited: bool, invite: discord.Message):
-    """Send the LLM's answer to `target`, and join voice if it says so."""
+async def deliver(response: str, target: discord.Message, tools: Toolbox, invited: bool, invite: discord.Message,
+                  may_ignore: bool):
+    """Send the LLM's answer to `target`, and join voice or ignore the channel if it says so."""
+    if is_ignoring(target.channel.id):
+        return  # he decided that in another answer meanwhile
+    response, ignore_minutes = split_ignore(response)
+    ignore_minutes = ignore_minutes if may_ignore else 0
     wants_join, text = split_join(response, invited)
-    if not text and not wants_join:
+    if not text and not wants_join and not ignore_minutes:
         raise ValueError("Empty response from LLM")
+    if ignore_minutes:
+        start_ignoring(target.channel, ignore_minutes)
     if text:
         await send_llm_text(target.channel, text, reply_to=target, tools=tools)
         log("info", f"[LLM-REPLY] BOT - {target.author} | {text!r}")
-    open_window(target.channel)
+    if not ignore_minutes:
+        open_window(target.channel)
     if wants_join:
         voice_channel = voice_state(invite)
         log("info", f"[VOICE] LLM accepted voice invite from {invite.author} → #{voice_channel}")
@@ -365,20 +418,23 @@ async def handle_llm_mention(messages: list[discord.Message]):
         invited, voice_note = voice_invite_prompt(message, voice_state(message))
         tools = Toolbox(message.channel, prompt)
         history = await read_channel(message.channel, skip=messages)
-        response = await ask_llm(message.channel, prompt + image_note, author.display_name, history,
-                                 f"{tools.prompt()}\n\n{author.display_name}'s username is {author.name}.\n\n{voice_note}".strip(),
+        ignore_note = ignore_prompt(message.channel.id, history, prompt)
+        question = prompt + image_note + (IGNORE_REMINDER if ignore_note else "")
+        response = await ask_llm(message.channel, question, author.display_name, history,
+                                 "\n\n".join(filter(None, (tools.prompt(), f"{author.display_name}'s username is "
+                                                           f"{author.name}.", voice_note, ignore_note))),
                                  images, still_needed=lambda: newest_question.get(asked_by) == message.id,
                                  tool=tools.search)
         if not response and newest_question.get(asked_by) != message.id:
             return  # they wrote something newer while this one was failing; that one gets the answer
-        await deliver(response or "", message, tools, invited, message)
+        await deliver(response or "", message, tools, invited, message, bool(ignore_note))
 
     except discord.Forbidden:
         log("warning", f"[LLM-REPLY] No permission to send in {channel_label(message.channel)}")
     except Exception as e:
         print(f"❌ LLM mention handler error: {e}")
         log("warning", f"[LLM-ERROR] {author} | {e}")
-        if cfg["LLM_FALLBACK_ON_ERROR"]:
+        if cfg["LLM_FALLBACK_ON_ERROR"] and not is_ignoring(message.channel.id):
             fallback = cfg["LLM_FALLBACK_MSG"].strip() or (random.choice(msgs.mention) if msgs.mention else "")
             if fallback:
                 await bot_reply(message, fallback)
@@ -395,17 +451,19 @@ async def consider_answering(channel, messages: list[discord.Message]):
         tools = Toolbox(channel, " ".join(text for _, text in lines))
         history = await read_channel(channel, skip=messages)
         latest = history[-max(0, 10 - len(messages)):] if len(messages) < 10 else []
+        ignore_note = ignore_prompt(channel.id, history, " ".join(text for _, text in lines))
         own_share = sum(entry["role"] == "assistant" for entry in latest)
 
-        response = await ask_llm(channel, reading_prompt(lines, own_share) + image_note, "", history,
-                                 f"{tools.prompt()}\n\n{voice_note}".strip(), images, may_pass=True,
+        response = await ask_llm(channel, reading_prompt(lines, own_share) + image_note
+                                 + (IGNORE_REMINDER if ignore_note else ""), "", history,
+                                 "\n\n".join(filter(None, (tools.prompt(), voice_note, ignore_note))), images, may_pass=True,
                                  tool=tools.search, people={name for name, _ in lines})
         text, index = split_target(response or "", len(messages))
         if not text or is_pass(text):
             log("info", f"[WINDOW-PASS] {channel_label(channel)} | {len(messages)} new message(s), nothing to say")
             return
         log("info", f"[WINDOW] {channel_label(channel)} | answering {messages[index].author}: {messages[index].content!r}")
-        await deliver(text, messages[index], tools, invited, invite)
+        await deliver(text, messages[index], tools, invited, invite, bool(ignore_note))
     except Exception as e:  # nobody asked, so nobody needs an error message
         log("warning", f"[WINDOW-ERROR] {channel_label(channel)} | {type(e).__name__}: {e}")
 
@@ -735,7 +793,7 @@ async def on_message(message: discord.Message):
         await auto_thread(message)
 
     if (cfg["ENABLE_RANDOM_MESSAGES"] and msgs.default
-            and random.randint(1, cfg["RANDOM_MESSAGE_CHANCE"]) == 1):
+            and random.randint(1, cfg["RANDOM_MESSAGE_CHANCE"]) == 1 and not is_ignoring(message.channel.id)):
         text = random.choice(msgs.default)
         try:
             await message.channel.send(text)

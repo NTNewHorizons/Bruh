@@ -264,6 +264,10 @@ LLM_TYPING_SPEED=15
 # 0 = no typos
 LLM_TYPO_CHANCE=1000
 
+# When people keep spamming him, Bruh can decide to ignore that channel for a while, pings included.
+# The most minutes he can pick. A ping from AUTHORIZED_USER_ID wakes him up. 0 = he can't ignore anybody
+LLM_IGNORE_MAX_MINUTES=15
+
 # Enable vision: bot will read image attachments when mentioned
 # Requires a vision-capable model (e.g. gpt-4o, claude-3-5-sonnet-20241022,
 # gemini-1.5-flash, llava for ollama)

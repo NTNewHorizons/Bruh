@@ -114,6 +114,13 @@ def reading_prompt(lines: list[tuple[str, str]], own_share: int) -> str:
         + f"{language_note(' '.join(text for _, text in lines))}.)")
 
 
+def split_ignore(reply: str) -> tuple[str, int]:
+    """Take the [IGNORE:minutes] tag out of a reply: (the rest, minutes or 0)."""
+    pattern = r"\[\s*IGNORE\b\s*:?\s*(\d*)[^\]]*\]"
+    match = re.search(pattern, reply, re.I)
+    return re.sub(pattern, "", reply, flags=re.I).strip(), int(match.group(1) or 5) if match else 0
+
+
 def split_target(reply: str, count: int) -> tuple[str, int]:
     """Take the [TO:number] tag out of a reply: (the rest, index of the message it answers, by default the last)."""
     match = (re.search(r"\[\s*TO\s*:?\s*#?(\d+)[^\]]*\]|^\W*TO\s*:\s*#?(\d+)\W*", reply, re.I)
