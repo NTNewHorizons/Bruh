@@ -292,6 +292,8 @@ class VoiceManager:
         await asyncio.sleep(60)
         while True:
             await asyncio.sleep(max(30, cfg["VOICE_SPONTANEOUS_CHECK_INTERVAL"]))
+            if self.bot.sleep.asleep:
+                continue
             try:
                 for guild in self.bot.guilds:
                     if self.is_connected(guild.id):

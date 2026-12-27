@@ -6,6 +6,7 @@ config.txt
 *.pyc
 birthday_data.json
 media_data.json
+memory.json
 .idea/
 .env
 crowdin_links.json

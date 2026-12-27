@@ -407,20 +407,23 @@ class Toolbox:
         return text.strip(), extras
 
 
-def render_emojis(text: str, guild: discord.Guild | None) -> str:
-    """:name: -> the real server emoji (exact name, else the closest one). Names that don't exist are removed."""
-    if "```" in text:
-        return text
+def find_emoji(name: str, guild: discord.Guild | None) -> discord.Emoji | None:
+    """A server emoji by its exact name, else the closest one: models misspell names."""
     usable = [e for e in guild.emojis if e.is_usable()] if guild else []
     exact, lower = {e.name: e for e in usable}, {e.name.lower(): e for e in usable}
+    close = difflib.get_close_matches(name.lower(), lower, n=1, cutoff=0.8)
+    return exact.get(name) or (lower[close[0]] if close else None)
+
+
+def render_emojis(text: str, guild: discord.Guild | None) -> str:
+    """:name: -> the real server emoji. Names that don't exist are removed."""
+    if "```" in text:
+        return text
 
     def replace(match: re.Match) -> str:
-        name = match.group(1)
-        if not re.search(r"[^\W\d]", name):
+        if not re.search(r"[^\W\d]", match.group(1)):
             return match.group(0)
-        close = difflib.get_close_matches(name.lower(), lower, n=1, cutoff=0.8)
-        emoji = exact.get(name) or (lower[close[0]] if close else None)
-        return str(emoji) if emoji else ""
+        return str(find_emoji(match.group(1), guild) or "")
 
     rendered = _EMOJI_TAG_RE.sub(replace, text)
     return text if rendered == text else re.sub(r"[ \t]{2,}", " ", rendered).strip()

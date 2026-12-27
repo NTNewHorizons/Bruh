@@ -78,6 +78,52 @@ DEAD_CHAT_MAX_DAYS=5
 
 
 
+# --- Joining In ---
+# Bruh now and then looks into a channel where people are talking, without being asked. He joins them, only reads,
+# or goes away again. If they don't want him there he can leave.
+ENABLE_JOIN_IN=false
+
+# Channels he may look into, comma-separated
+JOIN_IN_CHANNEL_IDS=
+
+# The most times a day he joins in (never twice within an hour), and how often (minutes) he looks.
+# A look is one LLM request, and only happens if people are talking right then
+JOIN_IN_MAX_PER_DAY=4
+JOIN_IN_CHECK_MINUTES=10
+
+# After leaving a conversation he doesn't look into that channel for this many hours. A ping brings him back
+JOIN_IN_AWAY_HOURS=4
+
+
+
+# --- Memory ---
+# After a conversation Bruh writes down a few short notes about the people in it and his own mood, and uses them
+# in later chats, also in other channels. Notes from channels less than half of the server can read stay in that
+# channel. One LLM request per conversation. Members can use /my-memory and /forget-me
+ENABLE_MEMORY=false
+
+# How long he holds a grudge (or likes somebody), in hours, and how long he remembers facts, in days
+MEMORY_GRUDGE_HOURS=6
+MEMORY_FACT_DAYS=30
+
+# File with the notes (relative to bot script directory)
+MEMORY_DATA_FILE=memory.json
+
+
+
+# --- Sleep ---
+# Bruh sometimes sleeps: idle status, no chatting. A ping wakes him up after 20-90 seconds.
+# Commands, moderation and everything else keep working.
+ENABLE_SLEEP=false
+
+# His night, in UTC hours, like 1-9. Empty = no night, only naps
+SLEEP_HOURS=
+
+# Chance (0-100) every 10 minutes to take a nap of 20-60 minutes, if nobody talked to him for half an hour
+SLEEP_NAP_CHANCE=2
+
+
+
 # --- Role IDs ---
 #Role to ping when a new suggestion is posted
 SUGGESTION_PING_ROLE_ID=

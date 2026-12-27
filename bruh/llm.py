@@ -62,8 +62,9 @@ MULTI_MESSAGE_RULES = """- Every line you write is sent as a separate Discord me
 hit enter in the middle of a thought, write two or three very short lines instead."""
 
 
-def is_pass(reply: str) -> bool:
-    return bool(re.search(rf"^\W*{PASS_WORD}\W*$", reply, re.M))
+def is_pass(reply: str, any_case: bool = False) -> bool:
+    """`any_case`: he was offered to pass, so "pass" is not a message (small models type it in lowercase)."""
+    return bool(re.search(rf"^\W*{PASS_WORD}\W*$", reply, re.M | (re.I if any_case else 0)))
 
 
 def language_note(text: str) -> str:
@@ -94,31 +95,56 @@ def build_messages(prompt: str, user_identity: str, history: list[dict],
     return [{"role": "system", "content": "\n\n".join(system)}, *turns]
 
 
-def reading_prompt(lines: list[tuple[str, str]], own_share: int) -> str:
+REACT_RULE = """- You can also react to the message you answer, instead of words or with them: write [REACT:💀], or \
+[REACT:name] for a server emoji. Normal emojis are fine here. Good when there is nothing to say."""
+
+
+def reading_prompt(lines: list[tuple[str, str]], own_share: int, uninvited: bool = False) -> str:
     """The (name, text) messages Bruh reads along without being tagged, and his choice to answer or not.
-    `own_share`: how many of the last 10 messages are his."""
+    `own_share`: how many of the last 10 messages are his. `uninvited`: he only looked into the channel."""
     many = len(lines) > 1
     listed = "\n".join(f"{n}. {name}: {text}" if many else f"{name}: {text}" for n, (name, text) in enumerate(lines, 1))
+    if uninvited:
+        choice = (
+            "(You are not part of this conversation, you just looked into the channel. Decide like a person would:\n"
+            f"- Write only {PASS_WORD} to go away again. Do that when it is sad, serious, private, or you have nothing fun or "
+            "useful to add.\n"
+            "- Write only STAY to say nothing and keep reading for a while.\n"
+            "- Or butt in: say something short about what they are talking about right now, as if you walked into the room.\n")
+    else:
+        choice = (
+            "(Nobody tagged you, you are reading along. Decide if you say something:\n"
+            f"- Write only {PASS_WORD} to stay silent. Do that when people talk to each other and don't need you, when it is "
+            "just a remark, or when you have nothing good to add. Most of the time this is the right choice.\n"
+            "- Write a message if somebody talks to you or about you, goes on with your conversation, asks everybody "
+            "something you can answer, or you have a really good line. You can answer anybody, not only the people "
+            "you already talked to.\n"
+            "- Only if they want you out of their conversation and you agree to go: write [LEAVE], alone or after a short "
+            "message.\n"
+            + (f"You wrote {own_share} of the last 10 messages already, so {PASS_WORD} unless they are talking to you.\n"
+               if own_share >= 4 else ""))
     return (
-        f"NEW MESSAGE{'S' if many else ''}:\n{listed}\n\n"
-        "(Nobody tagged you, you are reading along. Decide if you say something:\n"
-        f"- Write only {PASS_WORD} to stay silent. Do that when people talk to each other and don't need you, when it is "
-        "just a remark, or when you have nothing good to add. Most of the time this is the right choice.\n"
-        "- Write a message if somebody talks to you or about you, goes on with your conversation, asks everybody "
-        "something you can answer, or you have a really good line. You can answer anybody, not only the people "
-        "you already talked to.\n"
-        + (f"You wrote {own_share} of the last 10 messages already, so {PASS_WORD} unless they are talking to you.\n"
-           if own_share >= 4 else "")
+        f"NEW MESSAGE{'S' if many else ''}:\n{listed}\n\n{choice}"
         + ("Start with [TO:number] of the message you answer, like [TO:2], then only the text of your message, "
            if many else "Your message is only its text, ")
         + f"{language_note(' '.join(text for _, text in lines))}.)")
 
 
-def split_ignore(reply: str) -> tuple[str, int]:
-    """Take the [IGNORE:minutes] tag out of a reply: (the rest, minutes or 0)."""
-    pattern = r"\[\s*IGNORE\b\s*:?\s*(\d*)[^\]]*\]"
+def take_tag(reply: str, name: str) -> tuple[str, str | None]:
+    """Cut the [NAME:value] tags out of a reply: (the rest, the first value or None)."""
+    pattern = rf"[ \t]*\[\s*{name}\b\s*:?\s*([^\]\n]*)\]"
     match = re.search(pattern, reply, re.I)
-    return re.sub(pattern, "", reply, flags=re.I).strip(), int(match.group(1) or 5) if match else 0
+    return (re.sub(pattern, "", reply, flags=re.I).strip(), match.group(1).strip()) if match else (reply, None)
+
+
+_QUESTION_RE = re.compile(
+    r"\?|\b(?:who|what|why|how|when|where|which|can|could|do|does|did|is|are|will|would|help|tell|explain|give|send"
+    r"|кто|что|чо|че|чё|почему|зачем|как|какой|какая|когда|где|сколько|можешь|можно|помоги|скажи|объясни|дай|скинь)\b", re.I)
+
+
+def needs_answer(text: str) -> bool:
+    """Would silence look like the bot is broken? "lol" and "ok" can be left alone, a question can't."""
+    return len(text.split()) > 6 or bool(_QUESTION_RE.search(text))
 
 
 def split_target(reply: str, count: int) -> tuple[str, int]:
@@ -504,8 +530,10 @@ async def fetch_channel_context(channel, bot_user: discord.ClientUser, skip: set
             if content:
                 content = reply_note(msg, bot_user) + content
             entry = {"role": "user", "name": msg.author.display_name, "content": content}
+            if not msg.author.bot:
+                entry["author_id"] = msg.author.id
         if content:
-            history.append(entry)
+            history.append({**entry, "id": msg.id})
     history.reverse()
     return history
 

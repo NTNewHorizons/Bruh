@@ -225,10 +225,14 @@ When `ENABLE_MENTION_RESPONSES=true`, any message that @mentions the bot trigger
 With `ENABLE_LLM=true` the answer comes from the LLM instead (personality: `PROMPT.txt`):
 
 - **Several messages in a row:** every line the LLM writes becomes its own Discord message, with a short typing pause in between. `LLM_MAX_MESSAGES` sets the maximum (`1` = always one message), `LLM_TYPING_SPEED` the pause. Rarely (`LLM_TYPO_CHANCE`) he makes a typo and may correct it in the next message. Lists and code are never split.
-- **Attention window** (`ENABLE_ATTENTION_WINDOW`): after a ping Bruh reads along in that channel for `ATTENTION_WINDOW_SECONDS`, and every message he sends extends it. When the chat pauses for `LLM_DEBOUNCE_SECONDS` (or after 4 times that in a busy chat), the LLM gets the whole recent chat with the new messages marked and decides: answer any of them, from anybody, or stay silent. Pings and replies to him are always answered.
+- **Attention window** (`ENABLE_ATTENTION_WINDOW`): after a ping Bruh reads along in that channel for `ATTENTION_WINDOW_SECONDS`, and every message he sends extends it. When the chat pauses for `LLM_DEBOUNCE_SECONDS` (or after 4 times that in a busy chat), the LLM gets the whole recent chat with the new messages marked and decides: answer any of them, from anybody, or stay silent.
+- **Pings:** a real question always gets an answer. Things like "lol" or "ok" he may leave alone or only react to with an emoji.
 - **Replies:** he uses a Discord reply only if something was written after the message he answers. Otherwise he just sends the answer.
 - **Ignoring a channel** (`LLM_IGNORE_MAX_MINUTES`): when Bruh wrote 5 or more of the last 20 messages, the LLM may decide it has had enough and ignore the channel for a few minutes, pings included. After that he can't do it again there for an hour. A ping from `AUTHORIZED_USER_ID` ends it early.
 - **Dead chat** (`ENABLE_DEAD_CHAT`): in `DEAD_CHAT_CHANNEL_IDS` he writes something once after `DEAD_CHAT_QUIET_HOURS` of silence, if at least two people were chatting within the last `DEAD_CHAT_MAX_DAYS` days.
+- **Joining in** (`ENABLE_JOIN_IN`): now and then he looks into one of `JOIN_IN_CHANNEL_IDS` where people are talking, and the LLM decides: join them, only read along, or go away. At most `JOIN_IN_MAX_PER_DAY` times a day. When people don't want him in a conversation he can leave it, then he stays away from that channel for `JOIN_IN_AWAY_HOURS` unless somebody pings him.
+- **Memory** (`ENABLE_MEMORY`, `bruh/memory.py`): when a conversation is over (or every 10 minutes in a long one), one LLM request turns it into a few notes: facts people said about themselves, how he feels about them, and his mood. Feelings fade after `MEMORY_GRUDGE_HOURS`, facts after `MEMORY_FACT_DAYS`. In a chat he only gets the notes about the people in it. Notes from a channel that less than half of the server can read are only used in that channel. `/my-memory` shows a member's notes, `/forget-me` deletes them and opts out.
+- **Sleep** (`ENABLE_SLEEP`, `bruh/sleep.py`): during `SLEEP_HOURS` and for random naps he is idle and doesn't chat. A ping wakes him up after 20-90 seconds, he says something like "wut" and then answers. He doesn't fall asleep within half an hour of talking to somebody.
 - **What he sees:** the last `LLM_CONTEXT_MESSAGES` messages not older than `LLM_CONTEXT_MAX_AGE_HOURS`, who replied to what, and notes about images, files and stickers. Slash command output is left out.
 - **Clean-up:** timestamps, `Bruh:` prefixes, `<think>` blocks and made-up lines of other people are removed from replies in code, since small models add them whatever the prompt says.
 - **Emojis, stickers and gifs** (`bruh/media.py`): Bruh knows the server's emojis and stickers and the gifs, images and videos in `default_msgs.txt` / `mention_msgs.txt`.
@@ -388,6 +392,8 @@ The steps mix freely, e.g. Groq for hearing on a machine without a GPU and Qwen3
 | `/crowdin unlink-user <member>` | Administrator | Unlink another member's Crowdin account. |
 | `/voice-join` | Administrator | Bruh joins your voice channel. |
 | `/voice-say <text>` | Administrator | Bruh says the text out loud (tests the voice). |
+| `/my-memory` | Everyone | See what Bruh remembers about you. |
+| `/forget-me` | Everyone | Delete it and opt out (run again to undo). |
 | `/voice-ignore-me` | Everyone | Bruh stops (or starts again) hearing you in voice. |
 | `/voice-status` | Administrator | Voice connection, listening and STT/TTS status. |
 | `/voice-disconnect` | Administrator | Force Bruh out of voice. |
@@ -416,6 +422,8 @@ bruh/                   ← building blocks used by bot.py
 ├── storage.py          ← message lists and birthdays
 ├── llm.py              ← LLM providers, chat history, vision
 ├── media.py            ← emojis, stickers and gifs: describing, searching, picking
+├── memory.py           ← what Bruh remembers about people between chats
+├── sleep.py            ← when Bruh sleeps and how a ping wakes him
 ├── voice.py            ← voice channel joining and sounds
 ├── voice_listen.py     ← hearing and talking in voice (audio in/out, sessions)
 ├── voice_brain.py      ← when to talk in voice, reply parsing
