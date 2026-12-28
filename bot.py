@@ -25,7 +25,7 @@ from bruh.config import BOT_DIR, GUILD, cfg, channel_label, clip, log
 from bruh.crowdin import ROLE_TIERS, crowdin, crowdin_links, earned_role_ids, next_tier, verify as crowdin_verify
 from bruh.images import build_demotivator, build_quote
 from bruh.llm import (add_typo, ask_llm, bot_names, collect_message_images, describe_attachments,
-                      describe_links, fetch_channel_context, is_pass, llm_status_request, needs_answer, reading_prompt,
+                      describe_links, fetch_channel_context, is_pass, language_note, llm_status_request, needs_answer, reading_prompt,
                       replied_message, reply_note, resolve_mentions, says_he_leaves, send_query, split_messages, split_target,
                       take_tag, wants_him_gone, Images, REACT_RULE)
 from bruh.media import Toolbox, find_emoji, media_book, render_emojis
@@ -576,7 +576,8 @@ async def handle_llm_mention(messages: list[discord.Message]):
                            recall(message.channel, messages, history), bot.sleep.prompt(), voice_note, ignore_note,
                            LEAVE_NOTE if told_off else "")
         response = await ask_llm(message.channel, question, author.display_name, history, extra,
-                                 images, still_needed=still_needed, tool=tools.search)
+                                 images, still_needed=still_needed, tool=tools.search,
+                                 language=language_note([raw_text], history, message.channel))
         if not response and not still_needed():
             return  # they wrote something newer while this one was failing (that one gets the answer), or he left
         if may_skip and response and is_pass(response, any_case=True):
@@ -625,9 +626,10 @@ async def consider_answering(channel, messages: list[discord.Message], uninvited
 
         extra = join_parts(about_self(tools.has_media), tools.prompt(), REACT_RULE, recall(channel, messages, history),
                            bot.sleep.prompt(), voice_note, ignore_note, LEAVE_NOTE if told_off else "")
-        response = await ask_llm(channel, reading_prompt(lines, own_share, uninvited) + image_note
+        language = language_note([msg.content for msg in messages], history, channel)
+        response = await ask_llm(channel, reading_prompt(lines, own_share, language, uninvited) + image_note
                                  + (IGNORE_REMINDER if ignore_note else ""), "", history, extra, images, may_pass=True,
-                                 tool=tools.search, people={name for name, _ in lines})
+                                 tool=tools.search, people={name for name, _ in lines}, language=language)
         text, index = split_target(response or "", len(messages))
         if uninvited and re.fullmatch(r"\W*STAY\W*", text, re.IGNORECASE):
             log("info", f"[JOIN-IN] {channel_label(channel)} | reads along")

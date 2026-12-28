@@ -68,18 +68,49 @@ def is_pass(reply: str, any_case: bool = False) -> bool:
     return bool(re.search(rf"^\W*{PASS_WORD}\W*$", reply, re.M | (re.I if any_case else 0)))
 
 
-def language_note(text: str) -> str:
-    """Without "not Russian" small models drift into Russian because of the chat around the message."""
+_RUSSIAN_CHANNEL_RE = re.compile(r"(?<![a-z])(?:russian|rus|ru)(?![a-z])|русск", re.I)
+_NOT_WORDS_RE = re.compile(r"<[^>\s]+>|https?://\S+")  # mentions, emojis, links
+
+
+def is_russian_channel(channel) -> bool:
+    """By its name, like #russian-off-topic. Threads belong to their channel."""
+    places = (channel, getattr(channel, "parent", None))
+    return any(_RUSSIAN_CHANNEL_RE.search(getattr(place, "name", None) or "") for place in places)
+
+
+def guess_language(text: str) -> str:
+    """'' if there are no words in it."""
+    text = _NOT_WORDS_RE.sub("", text)
     latin, cyrillic = re.findall(r"[a-z]", text, re.I), re.findall(r"[а-яёіїєґ]", text, re.I)
-    return "in the language they used" + (", not in Russian" if len(latin) > len(cyrillic) else "")
+    if not latin and not cyrillic:
+        return ""
+    # Small models drift into the language of the chat around the message, so the wrong one is named too.
+    if len(latin) > len(cyrillic):
+        return "in the language they used, not in Russian"
+    return "in the language they used, not in English" if re.search(r"[іїєґ]", text, re.I) else "in Russian, not in English"
+
+
+def language_note(said: list[str], history: list[dict] = (), channel=None) -> str:
+    """`said`: only what people typed. The notes around it (replies, images) are English and would count as words."""
+    if is_russian_channel(channel):
+        return "in Russian, not in English"
+    languages = {language for text in said if (language := guess_language(text))}
+    if len(languages) > 1:
+        return "in the language of the message you answer"
+    if languages:
+        return languages.pop()
+    # Only an image or an emoji: go on in the language of the chat
+    earlier = (guess_language(entry.get("said", "")) for entry in reversed(history))
+    return next(filter(None, earlier), "in the language they used")
 
 
 LENGTH_NOTE = "Like a person typing in chat: usually under 12 words, more only to explain something."
 
 
 def build_messages(prompt: str, user_identity: str, history: list[dict],
-                   extra_system_prompt: str, channel_name: str) -> list[dict]:
-    """`user_identity` is who wrote `prompt`; empty means it is an instruction, not somebody's message."""
+                   extra_system_prompt: str, channel_name: str, language: str = "") -> list[dict]:
+    """`user_identity` is who wrote `prompt`; empty means it is an instruction, not somebody's message.
+    `language`: a language_note(), by default guessed from the prompt."""
     system = [cfg["LLM_SYSTEM_PROMPT"], CHAT_RULES]
     # What changes between requests goes last, so providers can cache the part before it.
     if extra_system_prompt:
@@ -90,7 +121,9 @@ def build_messages(prompt: str, user_identity: str, history: list[dict],
     if user_identity:
         # Small models follow the end of the prompt best, so the key rules are repeated there.
         prompt = (f"NEW MESSAGE:\n{user_identity}: {prompt}\n\n"
-                  f"(Answer {user_identity} with only the text of your message, {language_note(prompt)}. {LENGTH_NOTE})")
+                  f"(Answer {user_identity} with only the text of your message, {language or language_note([prompt])}. {LENGTH_NOTE})")
+    elif language and language not in prompt:
+        prompt += f"\n\n(Write it {language}.)"
     turns = merge_turns(history)
     if turns and turns[-1]["role"] == "user":
         turns[-1]["content"] += f"\n\n{prompt}"
@@ -103,7 +136,7 @@ REACT_RULE = """- You can also react to the message you answer, instead of words
 [REACT:name] for a server emoji. Normal emojis are fine here. Good when there is nothing to say."""
 
 
-def reading_prompt(lines: list[tuple[str, str]], own_share: int, uninvited: bool = False) -> str:
+def reading_prompt(lines: list[tuple[str, str]], own_share: int, language: str, uninvited: bool = False) -> str:
     """The (name, text) messages Bruh reads along without being tagged, and his choice to answer or not.
     `own_share`: how many of the last 10 messages are his. `uninvited`: he only looked into the channel."""
     many = len(lines) > 1
@@ -131,7 +164,7 @@ def reading_prompt(lines: list[tuple[str, str]], own_share: int, uninvited: bool
         f"NEW MESSAGE{'S' if many else ''}:\n{listed}\n\n{choice}"
         + ("Start with [TO:number] of the message you answer, like [TO:2], then only the text of your message, "
            if many else "Your message is only its text, ")
-        + f"{language_note(' '.join(text for _, text in lines))}. {LENGTH_NOTE})")
+        + f"{language}. {LENGTH_NOTE})")
 
 
 def take_tag(reply: str, name: str) -> tuple[str, str | None]:
@@ -422,14 +455,17 @@ async def send_query(messages: list[dict], images: Images | None = None, model: 
 
 async def query_llm(prompt: str, user_identity: str, history: list[dict], extra_system_prompt: str = "",
                     channel_name: str = "", images: Images | None = None,
-                    tool: Callable[[str], str | None] | None = None, people: set[str] = frozenset()) -> str | None:
+                    tool: Callable[[str], str | None] | None = None, people: set[str] = frozenset(),
+                    language: str = "") -> str | None:
     """`tool` gets the reply; if it returns something, the LLM is shown that and writes its final reply.
     `people`: names in the prompt that are not in `history`."""
-    messages = build_messages(prompt, user_identity, history, extra_system_prompt, channel_name)
+    messages = build_messages(prompt, user_identity, history, extra_system_prompt, channel_name, language)
     names = {m["name"] for m in history if m.get("name")} | {user_identity} | people
     reply = clean_reply(await send_query(messages, images) or "", names)
     result = tool(reply) if tool and reply else None
     if result:
+        if language:
+            result += f"\n(Write it {language}.)"
         messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
         reply = clean_reply(await send_query(messages, images) or "", names)
     return reply or None
@@ -446,15 +482,18 @@ async def ask_vision(prompt: str, png_b64: str, model: str) -> str | None:
 async def ask_llm(channel, prompt: str, user_identity: str, history: list[dict],
                   extra_system_prompt: str = "", images: Images | None = None,
                   still_needed: Callable[[], bool] = lambda: True, may_pass: bool = False,
-                  tool: Callable[[str], str | None] | None = None, people: set[str] = frozenset()) -> str | None:
+                  tool: Callable[[str], str | None] | None = None, people: set[str] = frozenset(),
+                  language: str = "") -> str | None:
     """query_llm for text chat: adds the message rules, the channel name, an optional typing indicator
     and, with LLM_RETRY_UNTIL_SUCCESS, new attempts until it works or `still_needed` says to stop.
     `may_pass`: the answer may be silence, so no typing indicator and no retries."""
     if cfg["LLM_MAX_MESSAGES"] > 1:
         extra_system_prompt = f"{MULTI_MESSAGE_RULES}\n\n{extra_system_prompt}".strip()
+    if not language and is_russian_channel(channel):
+        language = language_note([], channel=channel)
     args = dict(prompt=prompt, user_identity=user_identity, history=history,
                 extra_system_prompt=extra_system_prompt, channel_name=getattr(channel, "name", ""),
-                images=images, tool=tool, people=people)
+                images=images, tool=tool, people=people, language=language)
     give_up_at = time.monotonic() + cfg["LLM_RETRY_MAX_MINUTES"] * 60 if cfg["LLM_RETRY_MAX_MINUTES"] > 0 else None
     pause = 2
     while True:
@@ -561,7 +600,7 @@ async def fetch_channel_context(channel, bot_user: discord.ClientUser, skip: set
             content = shorten(f"{content} {describe_attachments(msg)}", HISTORY_LINE_LIMIT)
             if content:
                 content = reply_note(msg, bot_user) + content
-            entry = {"role": "user", "name": msg.author.display_name, "content": content}
+            entry = {"role": "user", "name": msg.author.display_name, "content": content, "said": msg.content}
             if not msg.author.bot:
                 entry["author_id"] = msg.author.id
         if content:
